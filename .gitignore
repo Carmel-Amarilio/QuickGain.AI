@@ -46,3 +46,18 @@ docker-compose.override.yml
 tmp/
 temp/
 *.tmp
+
+# Claude CLI
+.claude/
+
+# Test artifacts
+screenshots/
+frontend-test-screenshots/
+frontend-test-report.html
+frontend-test-results.json
+test-frontend.js
+test-mobile-nav.js
+*-TEST-SUMMARY.md
+*-TEST-REPORT.md
+INIT_SUMMARY.md
+SETUP.md
