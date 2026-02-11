@@ -1,0 +1,291 @@
+// Prisma Schema for QuickGain AI
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// Settings & Configuration
+// ============================================================
+
+model Settings {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}
+
+// ============================================================
+// Symbols & Market Universe
+// ============================================================
+
+model Symbol {
+  id       String  @id @default(cuid())
+  symbol   String  @unique
+  name     String
+  exchange String
+  type     String  // STOCK, ETF, CRYPTO
+  currency String  @default("USD")
+  isActive Boolean @default(true)
+
+  marketBars       MarketBar[]
+  newsItems        NewsItem[]
+  candidateSignals CandidateSignal[]
+  agentDecisions   AgentDecision[]
+  orders           Order[]
+  positions        Position[]
+  trades           Trade[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([symbol])
+  @@map("symbols")
+}
+
+// ============================================================
+// Market Data
+// ============================================================
+
+model MarketBar {
+  id        String   @id @default(cuid())
+  symbolId  String
+  symbol    Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  timeframe String   // 1m, 5m, 15m, 1h, 1d
+  timestamp DateTime
+  open      Float
+  high      Float
+  low       Float
+  close     Float
+  volume    Float
+
+  createdAt DateTime @default(now())
+
+  @@unique([symbolId, timeframe, timestamp])
+  @@index([symbolId, timeframe, timestamp])
+  @@map("market_bars")
+}
+
+model NewsItem {
+  id          String   @id @default(cuid())
+  symbolId    String
+  symbol      Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  title       String
+  source      String
+  url         String
+  publishedAt DateTime
+  sentiment   String?  // POSITIVE, NEGATIVE, NEUTRAL
+
+  createdAt DateTime @default(now())
+
+  @@index([symbolId, publishedAt])
+  @@map("news_items")
+}
+
+// ============================================================
+// Signals & AI Decisions
+// ============================================================
+
+model CandidateSignal {
+  id         String   @id @default(cuid())
+  symbolId   String
+  symbol     Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  timestamp  DateTime
+  signalType String   // BUY, SELL, HOLD
+  score      Float    // 0-100
+  features   Json     // Technical indicators and other features
+  metadata   Json?
+
+  agentDecisions AgentDecision[]
+
+  createdAt DateTime @default(now())
+
+  @@index([symbolId, timestamp])
+  @@index([score])
+  @@map("candidate_signals")
+}
+
+model AgentDecision {
+  id                String          @id @default(cuid())
+  candidateSignalId String
+  candidateSignal   CandidateSignal @relation(fields: [candidateSignalId], references: [id], onDelete: Cascade)
+  symbolId          String
+  symbol            Symbol          @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  timestamp         DateTime
+  action            String          // BUY, SELL, HOLD
+  confidence        Float           // 0-1
+  rationale         String
+  stopLossPct       Float
+  takeProfitPct     Float
+  metadata          Json?
+
+  orders Order[]
+
+  createdAt DateTime @default(now())
+
+  @@index([symbolId, timestamp])
+  @@index([action])
+  @@map("agent_decisions")
+}
+
+// ============================================================
+// Trading & Execution
+// ============================================================
+
+model Order {
+  id              String   @id @default(cuid())
+  symbolId        String
+  symbol          Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  agentDecisionId String?
+  agentDecision   AgentDecision? @relation(fields: [agentDecisionId], references: [id], onDelete: SetNull)
+
+  orderType   String  // MARKET, LIMIT, STOP, STOP_LIMIT
+  side        String  // BUY, SELL
+  quantity    Int
+  limitPrice  Float?
+  stopPrice   Float?
+  timeInForce String  @default("DAY") // DAY, GTC, IOC, FOK
+
+  status      String   @default("PENDING") // PENDING, SUBMITTED, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED, EXPIRED
+  filledQty   Int      @default(0)
+  avgFillPrice Float?
+
+  tradingMode String   // SIMULATION, LIVE
+  brokerOrderId String?
+
+  fills Fill[]
+
+  submittedAt DateTime?
+  filledAt    DateTime?
+  cancelledAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([symbolId, status])
+  @@index([status])
+  @@map("orders")
+}
+
+model Fill {
+  id       String   @id @default(cuid())
+  orderId  String
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  quantity Int
+  price    Float
+
+  filledAt DateTime @default(now())
+
+  @@map("fills")
+}
+
+model Position {
+  id             String   @id @default(cuid())
+  symbolId       String
+  symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  quantity       Int
+  avgEntryPrice  Float
+  currentPrice   Float
+  marketValue    Float
+  unrealizedPnL  Float
+  unrealizedPnLPct Float
+  costBasis      Float
+  side           String   // LONG, SHORT
+  stopLoss       Float?
+  takeProfit     Float?
+
+  openedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([symbolId])
+  @@map("positions")
+}
+
+model Trade {
+  id             String   @id @default(cuid())
+  symbolId       String
+  symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  side           String   // BUY, SELL
+  quantity       Int
+  entryPrice     Float
+  exitPrice      Float
+  entryTime      DateTime
+  exitTime       DateTime
+  pnl            Float
+  pnlPct         Float
+  commission     Float    @default(0)
+  netPnl         Float
+  holdingPeriod  Int      // in minutes
+  exitReason     String   // TAKE_PROFIT, STOP_LOSS, MANUAL, TIME_EXIT, AI_DECISION
+
+  createdAt DateTime @default(now())
+
+  @@index([symbolId, exitTime])
+  @@index([exitTime])
+  @@map("trades")
+}
+
+// ============================================================
+// Portfolio & Analytics
+// ============================================================
+
+model PortfolioSnapshot {
+  id            String   @id @default(cuid())
+  timestamp     DateTime @unique
+  equity        Float
+  cash          Float
+  exposure      Float
+  exposurePct   Float
+  openPositions Int
+  dailyPnL      Float?
+  dailyPnLPct   Float?
+
+  createdAt DateTime @default(now())
+
+  @@index([timestamp])
+  @@map("portfolio_snapshots")
+}
+
+model PerformanceMetrics {
+  id              String   @id @default(cuid())
+  date            DateTime @unique
+  startingEquity  Float
+  endingEquity    Float
+  dailyReturn     Float
+  dailyReturnPct  Float
+  totalTrades     Int
+  winningTrades   Int
+  losingTrades    Int
+  winRate         Float
+  avgWin          Float
+  avgLoss         Float
+  profitFactor    Float
+  maxDrawdown     Float
+  maxDrawdownPct  Float
+  sharpeRatio     Float?
+
+  createdAt DateTime @default(now())
+
+  @@index([date])
+  @@map("performance_metrics")
+}
+
+model EventLog {
+  id        String   @id @default(cuid())
+  timestamp DateTime @default(now())
+  level     String   // INFO, WARNING, ERROR, CRITICAL
+  category  String   // MARKET_DATA, SIGNAL, DECISION, EXECUTION, RISK, SYSTEM
+  message   String
+  metadata  Json?
+
+  @@index([timestamp, level])
+  @@index([category])
+  @@map("event_logs")
+}

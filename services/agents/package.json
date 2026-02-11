@@ -1,0 +1,29 @@
+{
+  "name": "@quickgain/agents",
+  "version": "1.0.0",
+  "description": "QuickGain AI Agent Runner",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "init": "tsx src/init-database.ts",
+    "lint": "eslint src --ext .ts",
+    "type-check": "tsc --noEmit",
+    "test:data": "tsx src/test-data-collection.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.987.0",
+    "@prisma/client": "^5.8.0",
+    "@quickgain/shared": "workspace:*",
+    "bullmq": "^5.1.5",
+    "dotenv": "^16.3.1",
+    "ioredis": "^5.3.2",
+    "zod": "^3.22.4"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.6",
+    "tsx": "^4.7.0",
+    "typescript": "^5.3.3"
+  }
+}

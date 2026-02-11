@@ -1,0 +1,126 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: quickgain-postgres
+    environment:
+      POSTGRES_USER: quickgain
+      POSTGRES_PASSWORD: quickgain_password
+      POSTGRES_DB: quickgain_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U quickgain"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quickgain-network
+
+  # Redis (for BullMQ queues and caching)
+  redis:
+    image: redis:7-alpine
+    container_name: quickgain-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - quickgain-network
+
+  # Backend API (NestJS)
+  backend:
+    build:
+      context: .
+      dockerfile: apps/backend/Dockerfile
+    container_name: quickgain-backend
+    environment:
+      DATABASE_URL: postgresql://quickgain:quickgain_password@postgres:5432/quickgain_db?schema=public
+      REDIS_URL: redis://redis:6379
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      NODE_ENV: development
+      BACKEND_PORT: 8081
+    env_file:
+      - .env
+    ports:
+      - "8081:8081"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./apps/backend:/app/apps/backend
+      - ./packages/shared:/app/packages/shared
+      - /app/node_modules
+      - /app/apps/backend/node_modules
+    networks:
+      - quickgain-network
+    command: sh -c "pnpm db:push && pnpm --filter @quickgain/backend dev"
+
+  # Frontend (React + Vite)
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+    container_name: quickgain-frontend
+    environment:
+      VITE_API_URL: http://localhost:8081/api
+    ports:
+      - "8080:8080"
+    depends_on:
+      - backend
+    volumes:
+      - ./apps/frontend:/app/apps/frontend
+      - ./packages/shared:/app/packages/shared
+      - /app/node_modules
+      - /app/apps/frontend/node_modules
+    networks:
+      - quickgain-network
+    command: pnpm --filter @quickgain/frontend dev
+
+  # Agent Runner
+  agents:
+    build:
+      context: .
+      dockerfile: services/agents/Dockerfile
+    container_name: quickgain-agents
+    environment:
+      DATABASE_URL: postgresql://quickgain:quickgain_password@postgres:5432/quickgain_db?schema=public
+      REDIS_URL: redis://redis:6379
+      NODE_ENV: development
+    env_file:
+      - .env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    volumes:
+      - ./services/agents:/app/services/agents
+      - ./packages/shared:/app/packages/shared
+      - /app/node_modules
+      - /app/services/agents/node_modules
+    networks:
+      - quickgain-network
+    command: pnpm --filter @quickgain/agents dev
+
+networks:
+  quickgain-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:

@@ -1,0 +1,35 @@
+{
+  "name": "quickgain-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Automated short-term stock trading opportunity detection platform",
+  "scripts": {
+    "dev": "concurrently \"pnpm --filter @quickgain/backend dev\" \"pnpm --filter @quickgain/frontend dev\" \"pnpm --filter @quickgain/agents dev\"",
+    "build": "pnpm --filter @quickgain/shared build && pnpm --filter @quickgain/backend build && pnpm --filter @quickgain/frontend build && pnpm --filter @quickgain/agents build",
+    "lint": "pnpm --recursive lint",
+    "type-check": "pnpm --recursive type-check",
+    "db:generate": "pnpm --filter @quickgain/backend db:generate",
+    "db:push": "pnpm --filter @quickgain/backend db:push",
+    "db:migrate": "pnpm --filter @quickgain/backend db:migrate",
+    "db:studio": "pnpm --filter @quickgain/backend db:studio",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f"
+  },
+  "keywords": [
+    "trading",
+    "ai",
+    "stock-market",
+    "automation"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.58.2",
+    "concurrently": "^8.2.2",
+    "playwright": "^1.58.2",
+    "typescript": "^5.3.3"
+  }
+}
