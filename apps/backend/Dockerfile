@@ -1,6 +1,9 @@
 # Backend Dockerfile
 FROM node:20-alpine AS base
 
+# Install OpenSSL 3.x for Prisma compatibility
+RUN apk add --no-cache openssl3 libssl3
+
 # Install pnpm
 RUN npm install -g pnpm
 

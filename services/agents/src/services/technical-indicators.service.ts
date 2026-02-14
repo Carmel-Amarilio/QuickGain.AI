@@ -222,47 +222,118 @@ export class TechnicalIndicatorsService {
 
   /**
    * Score a signal based on technical indicators
-   * Returns a score from 0-100
+   * Returns a score from 0-100 with much better differentiation
    */
   scoreSignal(indicators: TechnicalIndicators): number {
-    let score = 50; // Start neutral
+    let score = 0; // Start from 0, build up based on signals
+    let strengthMultiplier = 1.0;
 
-    // RSI contribution (oversold = bullish, overbought = bearish)
+    // RSI contribution (0-30 points) - Stronger weight for extreme levels
     if (indicators.rsi) {
-      if (indicators.rsi < 30) score += 15; // Oversold
-      else if (indicators.rsi > 70) score -= 15; // Overbought
-      else if (indicators.rsi >= 40 && indicators.rsi <= 60) score += 5; // Neutral zone
+      if (indicators.rsi < 25) {
+        score += 30; // Extremely oversold - very bullish
+        strengthMultiplier *= 1.3;
+      } else if (indicators.rsi < 35) {
+        score += 22; // Oversold - bullish
+        strengthMultiplier *= 1.15;
+      } else if (indicators.rsi > 75) {
+        score -= 15; // Extremely overbought - bearish
+      } else if (indicators.rsi > 65) {
+        score -= 8; // Overbought - slightly bearish
+      } else if (indicators.rsi >= 45 && indicators.rsi <= 55) {
+        score += 8; // Neutral momentum
+      } else if (indicators.rsi >= 40 && indicators.rsi < 45) {
+        score += 15; // Mild oversold - opportunity
+      } else if (indicators.rsi > 55 && indicators.rsi <= 60) {
+        score += 12; // Mild bullish momentum
+      }
     }
 
-    // MACD contribution
+    // MACD contribution (0-25 points) - Weighted by strength
     if (indicators.macd) {
-      if (indicators.macd.histogram > 0) score += 10; // Bullish momentum
-      else score -= 10; // Bearish momentum
+      const histStrength = Math.abs(indicators.macd.histogram);
+      if (indicators.macd.histogram > 0) {
+        // Bullish momentum - scale with strength
+        if (histStrength > 0.5) {
+          score += 25;
+          strengthMultiplier *= 1.2;
+        } else if (histStrength > 0.2) {
+          score += 18;
+        } else {
+          score += 10;
+        }
+      } else {
+        // Bearish momentum
+        if (histStrength > 0.5) {
+          score -= 20;
+        } else if (histStrength > 0.2) {
+          score -= 12;
+        } else {
+          score -= 5;
+        }
+      }
     }
 
-    // EMA crossover contribution
-    if (indicators.ema?.crossover === 'BULLISH') score += 10;
-    else if (indicators.ema?.crossover === 'BEARISH') score -= 10;
-
-    // VWAP distance contribution
-    if (indicators.vwapDistance) {
-      if (indicators.vwapDistance < -2) score += 10; // Below VWAP = potential buy
-      else if (indicators.vwapDistance > 2) score -= 10; // Above VWAP = potential sell
+    // EMA crossover contribution (0-20 points)
+    if (indicators.ema?.crossover === 'BULLISH') {
+      score += 20;
+      strengthMultiplier *= 1.15;
+    } else if (indicators.ema?.crossover === 'BEARISH') {
+      score -= 15;
     }
 
-    // Bollinger bands contribution
+    // VWAP distance contribution (0-15 points)
+    if (indicators.vwapDistance !== undefined && indicators.vwapDistance !== null) {
+      if (indicators.vwapDistance < -3) {
+        score += 15; // Well below VWAP - strong buy
+      } else if (indicators.vwapDistance < -1.5) {
+        score += 10; // Below VWAP - buy
+      } else if (indicators.vwapDistance > 3) {
+        score -= 12; // Well above VWAP - sell
+      } else if (indicators.vwapDistance > 1.5) {
+        score -= 7; // Above VWAP - slightly bearish
+      }
+    }
+
+    // Bollinger bands contribution (0-15 points)
     if (indicators.bollinger) {
       const bandwidth = indicators.bollinger.bandwidth;
-      if (bandwidth < 2) score += 5; // Squeeze = potential breakout
-      else if (bandwidth > 10) score -= 5; // Wide bands = high volatility
+      if (bandwidth < 1.5) {
+        score += 15; // Tight squeeze - potential breakout
+        strengthMultiplier *= 1.2;
+      } else if (bandwidth < 3) {
+        score += 8; // Mild squeeze
+      } else if (bandwidth > 12) {
+        score -= 10; // Extremely wide - unstable
+      } else if (bandwidth > 8) {
+        score -= 5; // Wide bands - high volatility
+      }
     }
 
-    // Volume spike contribution
-    if (indicators.volumeSpike) {
-      if (indicators.volumeSpike > 2) score += 10; // High volume = strong signal
+    // Volume spike contribution (0-20 points) - Major signal
+    if (indicators.volumeSpike !== undefined && indicators.volumeSpike !== null) {
+      if (indicators.volumeSpike > 3) {
+        score += 20; // Massive volume - very strong signal
+        strengthMultiplier *= 1.25;
+      } else if (indicators.volumeSpike > 2) {
+        score += 12; // High volume
+        strengthMultiplier *= 1.1;
+      } else if (indicators.volumeSpike > 1.5) {
+        score += 6; // Above average volume
+      }
     }
 
-    // Clamp score between 0 and 100
-    return Math.max(0, Math.min(100, score));
+    // Apply strength multiplier for aligned signals
+    score = Math.floor(score * strengthMultiplier);
+
+    // Normalize to 0-100 range with better distribution
+    // Instead of clamping, use sigmoid-like transformation for scores outside normal range
+    if (score < 0) {
+      return Math.max(0, 50 + score); // Bearish scores: 0-50
+    } else if (score > 100) {
+      return Math.min(100, 50 + (score - 100) * 0.3 + 50); // Cap extreme bullish
+    } else {
+      return Math.max(0, Math.min(100, 50 + (score - 50) * 0.8)); // Normal range: centered around 50
+    }
   }
 }

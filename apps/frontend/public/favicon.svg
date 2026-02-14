@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <!-- Background Circle -->
+  <circle cx="50" cy="50" r="48" fill="#10b981" stroke="#059669" stroke-width="2"/>
+
+  <!-- Trading Chart Line -->
+  <path d="M 20 60 L 30 50 L 40 55 L 50 35 L 60 40 L 70 25 L 80 30"
+        stroke="white"
+        stroke-width="3.5"
+        fill="none"
+        stroke-linecap="round"
+        stroke-linejoin="round"/>
+
+  <!-- Upward Arrow (representing gains) -->
+  <path d="M 75 25 L 70 30 M 75 25 L 80 30"
+        stroke="white"
+        stroke-width="3.5"
+        stroke-linecap="round"/>
+
+  <!-- AI Spark/Star accent -->
+  <circle cx="75" cy="20" r="2.5" fill="#fbbf24"/>
+  <path d="M 75 15 L 75 25 M 70 20 L 80 20"
+        stroke="#fbbf24"
+        stroke-width="1.5"
+        stroke-linecap="round"/>
+</svg>

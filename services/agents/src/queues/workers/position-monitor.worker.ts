@@ -1,10 +1,8 @@
 import 'dotenv/config';
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import { SimulationExecutorService } from '../../services/simulation-executor.service.js';
 import { FinnhubService } from '../../services/finnhub.service.js';
-
-const prisma = new PrismaClient();
+import { prismaClient as prisma } from '../../lib/prisma.js';
 const executor = new SimulationExecutorService();
 const finnhub = new FinnhubService();
 
@@ -143,7 +141,7 @@ async function updatePortfolioWithCurrentPrices(
 
   // Get realized P&L from closed trades
   const allTrades = await prisma.trade.findMany();
-  const totalRealizedPnL = allTrades.reduce((sum, trade) => sum + trade.realized_pnl.toNumber(), 0);
+  const totalRealizedPnL = allTrades.reduce((sum, trade) => sum + trade.netPnl, 0);
 
   // Calculate portfolio values
   const initialCapital = parseFloat(process.env.INITIAL_CAPITAL || '100000');
@@ -152,25 +150,17 @@ async function updatePortfolioWithCurrentPrices(
   const totalPnL = totalRealizedPnL + totalUnrealizedPnL;
   const totalReturnPct = ((totalEquity - initialCapital) / initialCapital) * 100;
 
-  // Update portfolio
-  await prisma.portfolio.upsert({
-    where: { id: 1 },
-    update: {
-      total_equity: totalEquity,
-      cash_balance: cashBalance,
-      positions_value: totalPositionsValue,
-      total_pnl: totalPnL,
-      total_return_pct: totalReturnPct,
-      last_updated: new Date(),
-    },
-    create: {
-      id: 1,
-      total_equity: totalEquity,
-      cash_balance: cashBalance,
-      positions_value: totalPositionsValue,
-      total_pnl: totalPnL,
-      total_return_pct: totalReturnPct,
-      last_updated: new Date(),
+  // Update portfolio snapshot
+  await prisma.portfolioSnapshot.create({
+    data: {
+      timestamp: new Date(),
+      equity: totalEquity,
+      cash: cashBalance,
+      exposure: totalPositionsValue,
+      exposurePct: (totalPositionsValue / totalEquity) * 100,
+      openPositions: openPositions.length,
+      dailyPnL: totalPnL,
+      dailyPnLPct: totalReturnPct,
     },
   });
 

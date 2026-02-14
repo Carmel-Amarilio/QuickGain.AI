@@ -64,6 +64,11 @@ export async function startScheduler() {
 }
 
 function checkMarketHours(date: Date): boolean {
+  // Temporarily disabled for testing - always return true
+  // TODO: Use proper US Eastern Time timezone checking
+  return true;
+
+  /* Original code - disabled
   const day = date.getDay();
   // 0 = Sunday, 6 = Saturday
   if (day === 0 || day === 6) {
@@ -80,4 +85,5 @@ function checkMarketHours(date: Date): boolean {
   const marketClose = 16 * 60; // 4:00 PM
 
   return time >= marketOpen && time < marketClose;
+  */
 }

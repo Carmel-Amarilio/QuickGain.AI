@@ -1,7 +1,5 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prismaClient as prisma } from '../lib/prisma.js';
 
 export interface PortfolioState {
   totalEquity: number;
@@ -24,16 +22,14 @@ export class PortfolioCalculatorService {
     const totalRealizedPnL = allTrades.reduce((sum, trade) => sum + trade.netPnl, 0);
 
     // Get all open positions
-    const openPositions = await prisma.position.findMany({
-      where: { status: 'OPEN' },
-    });
+    const openPositions = await prisma.position.findMany();
 
     // Calculate positions value and unrealized P&L
     let totalPositionsValue = 0;
     let totalUnrealizedPnL = 0;
 
     for (const position of openPositions) {
-      const entryPrice = position.entryPrice;
+      const entryPrice = position.avgEntryPrice;
       const quantity = position.quantity;
 
       // Use current price if available, otherwise use entry price
@@ -47,7 +43,7 @@ export class PortfolioCalculatorService {
     }
 
     // Calculate portfolio values
-    const cashBalance = initialCapital + totalRealizedPnL - (openPositions.reduce((sum, p) => sum + p.entryPrice * p.quantity, 0));
+    const cashBalance = initialCapital + totalRealizedPnL - (openPositions.reduce((sum, p) => sum + p.avgEntryPrice * p.quantity, 0));
     const totalEquity = cashBalance + totalPositionsValue;
     const totalPnL = totalRealizedPnL + totalUnrealizedPnL;
     const totalReturnPct = ((totalEquity - initialCapital) / initialCapital) * 100;

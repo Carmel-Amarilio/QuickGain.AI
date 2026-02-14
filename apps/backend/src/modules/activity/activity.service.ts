@@ -46,20 +46,7 @@ export class ActivityService {
       (log) => (log.metadata as any)?.apiName === 'Finnhub'
     );
 
-    // NewsAPI: 100 calls per day - check last 24 hours
-    const oneDayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-    const dailyLogs = await this.prisma.eventLog.findMany({
-      where: {
-        category: 'MARKET_DATA',
-        timestamp: { gte: oneDayAgo },
-      },
-      orderBy: { timestamp: 'desc' },
-    });
-    const newsapiCalls = dailyLogs.filter(
-      (log) => (log.metadata as any)?.apiName === 'NewsAPI'
-    );
-
-    // Bedrock: 10,000 calls per month - check last 30 days
+    // Bedrock AI: 10,000 calls per month - check last 30 days
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
     const monthlyLogs = await this.prisma.eventLog.findMany({
       where: {
@@ -72,21 +59,26 @@ export class ActivityService {
       (log) => (log.metadata as any)?.apiName === 'AWS Bedrock'
     );
 
-    // Calculate next call times (based on 5-minute schedule)
-    const lastFinnhubCall = finnhubCalls[0]?.timestamp || now;
-    const nextFinnhubCall = new Date(
-      Math.ceil(lastFinnhubCall.getTime() / (5 * 60 * 1000)) * (5 * 60 * 1000)
-    );
+    // Get the most recent call for each API (regardless of time window)
+    const allLogs = await this.prisma.eventLog.findMany({
+      where: { category: 'MARKET_DATA' },
+      orderBy: { timestamp: 'desc' },
+      take: 100,
+    });
 
-    const lastBedrockCall = bedrockcalls[0]?.timestamp || now;
-    const nextBedrockCall = new Date(
-      Math.ceil(lastBedrockCall.getTime() / (5 * 60 * 1000)) * (5 * 60 * 1000)
-    );
+    const lastFinnhub = allLogs.find((log) => (log.metadata as any)?.apiName === 'Finnhub');
+    const lastBedrock = allLogs.find((log) => (log.metadata as any)?.apiName === 'AWS Bedrock');
 
-    const lastNewsCall = newsapiCalls[0]?.timestamp || now;
-    const nextNewsCall = new Date(
-      lastNewsCall.getTime() + 60 * 60 * 1000 // Next hour
-    );
+    // Calculate next call times (add interval to last call time)
+    const lastFinnhubCall = lastFinnhub?.timestamp || now;
+    // Next Finnhub call is 5 minutes after the last call
+    const nextFinnhubCall = new Date(lastFinnhubCall.getTime() + 5 * 60 * 1000);
+
+    // For Bedrock AI, calculate next call only if there was a previous call
+    const lastBedrockCall = lastBedrock?.timestamp;
+    const nextBedrockCall = lastBedrockCall
+      ? new Date(lastBedrockCall.getTime() + 5 * 60 * 1000)
+      : null;
 
     return [
       {
@@ -98,20 +90,12 @@ export class ActivityService {
         nextCall: nextFinnhubCall.toISOString(),
       },
       {
-        name: 'NewsAPI',
-        used: newsapiCalls.length,
-        limit: 100,
-        resetTime: 'Per day',
-        lastCall: lastNewsCall.toISOString(),
-        nextCall: nextNewsCall.toISOString(),
-      },
-      {
-        name: 'Bedrock',
+        name: 'Bedrock AI',
         used: bedrockcalls.length,
         limit: 10000,
         resetTime: 'Per month',
-        lastCall: lastBedrockCall.toISOString(),
-        nextCall: nextBedrockCall.toISOString(),
+        lastCall: lastBedrockCall?.toISOString() || null,
+        nextCall: nextBedrockCall?.toISOString() || null,
       },
     ];
   }

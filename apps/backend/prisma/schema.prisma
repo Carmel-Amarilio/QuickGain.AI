@@ -36,18 +36,29 @@ model Symbol {
   currency String  @default("USD")
   isActive Boolean @default(true)
 
+  // Enhanced metadata for universe expansion
+  marketCap        Float?  // Market capitalization in billions USD
+  avgVolume        Float?  // Average daily trading volume
+  sector           String? // Market sector classification
+  activationSource String? // Universe source: LIQUID_200, SP500, RUSSELL_1000
+
   marketBars       MarketBar[]
   newsItems        NewsItem[]
   candidateSignals CandidateSignal[]
+  stageAScores     StageAScore[]
   agentDecisions   AgentDecision[]
   orders           Order[]
   positions        Position[]
   trades           Trade[]
+  hotnessScores    HotnessScore[]
+  pinnedSymbol     PinnedSymbol?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([symbol])
+  @@index([isActive, activationSource])
+  @@index([sector])
   @@map("symbols")
 }
 
@@ -70,7 +81,8 @@ model MarketBar {
   createdAt DateTime @default(now())
 
   @@unique([symbolId, timeframe, timestamp])
-  @@index([symbolId, timeframe, timestamp])
+  @@index([symbolId, timeframe, timestamp(sort: Desc)])
+  @@index([timestamp(sort: Desc)])
   @@map("market_bars")
 }
 
@@ -111,6 +123,26 @@ model CandidateSignal {
   @@index([symbolId, timestamp])
   @@index([score])
   @@map("candidate_signals")
+}
+
+model StageAScore {
+  id             String   @id @default(cuid())
+  symbolId       String
+  symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  timestamp      DateTime
+  technicalScore Float    // 0-100, pure quantitative score
+  eventScore     Float?   // 0-20, bonus from event triggers
+  compositeScore Float    // technicalScore + eventScore (max 100)
+  indicators     Json     // Technical indicators snapshot
+  triggers       Json?    // Event triggers that fired
+  passedToStageB Boolean  @default(false) // Did this pass quality threshold for Stage B?
+
+  createdAt DateTime @default(now())
+
+  @@index([symbolId, timestamp])
+  @@index([timestamp, compositeScore(sort: Desc)])
+  @@index([passedToStageB, compositeScore(sort: Desc)])
+  @@map("stage_a_scores")
 }
 
 model AgentDecision {
@@ -288,4 +320,96 @@ model EventLog {
   @@index([timestamp, level])
   @@index([category])
   @@map("event_logs")
+}
+
+// ============================================================
+// LLM Budget Management
+// ============================================================
+
+model LlmUsageLog {
+  id         String   @id @default(cuid())
+  date       DateTime @db.Date
+  tokensUsed Int
+
+  createdAt DateTime @default(now())
+
+  @@index([date])
+  @@map("llm_usage_logs")
+}
+
+model DailyBudget {
+  id           String   @id @default(cuid())
+  date         DateTime @unique @db.Date
+  tokensUsed   Int
+  tokensLimit  Int
+  budgetStatus String   // OK, WARNING, EXHAUSTED
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([date])
+  @@map("daily_budgets")
+}
+
+// ============================================================
+// Dynamic Universe & Hot Stock Discovery
+// ============================================================
+
+model UniverseSnapshot {
+  id          String   @id @default(cuid())
+  timestamp   DateTime @default(now())
+  pinnedCount Int      // Number of pinned symbols (owned positions + watchlist)
+  hotCount    Int      // Number of hot symbols discovered
+  totalCount  Int      // Total symbols in this universe snapshot
+  payload     Json     // Full snapshot: { pinned: [...], hot: [...], metadata: {...} }
+
+  @@index([timestamp])
+  @@map("universe_snapshots")
+}
+
+model HotnessScore {
+  id             String   @id @default(cuid())
+  symbolId       String
+  symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  timestamp      DateTime @default(now())
+  technicalScore Float    // 0-100 base technical score
+  eventBoost     Float    // 0-20 bonus from events (volume, news, volatility)
+  hotnessScore   Float    // technicalScore + eventBoost
+  features       Json     // Raw features used for scoring
+  discoveryMeta  Json?    // How it was discovered: { sources: ["volume_spike", "news"], ... }
+
+  @@index([symbolId, timestamp])
+  @@index([timestamp, hotnessScore(sort: Desc)])
+  @@index([hotnessScore(sort: Desc)])
+  @@map("hotness_scores")
+}
+
+model PinnedSymbol {
+  id        String    @id @default(cuid())
+  symbolId  String
+  symbol    Symbol    @relation(fields: [symbolId], references: [id], onDelete: Cascade)
+  reason    String    // "position_opened", "watchlist", "manual"
+  priority  Int       @default(100) // Higher = more important (positions = 1000)
+  expiresAt DateTime? // When to unpin (null = never auto-unpin)
+
+  createdAt DateTime @default(now())
+
+  @@unique([symbolId])
+  @@index([symbolId, priority])
+  @@index([expiresAt])
+  @@map("pinned_symbols")
+}
+
+model ApiRateLimit {
+  id            String   @id @default(cuid())
+  apiName       String   @unique // "finnhub", "newsapi", "bedrock"
+  currentTokens Int      // Current tokens in bucket
+  maxTokens     Int      // Bucket capacity
+  refillRate    Int      // Tokens added per second
+  lastRefill    DateTime
+  totalCalls    Int      @default(0)
+
+  updatedAt DateTime @updatedAt
+
+  @@map("api_rate_limits")
 }

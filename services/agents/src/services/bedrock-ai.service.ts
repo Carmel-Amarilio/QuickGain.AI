@@ -3,6 +3,7 @@ import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedroc
 import { AIDecision, AIDecisionSchema } from '@quickgain/shared';
 import type { TechnicalIndicators } from './technical-indicators.service.js';
 import { ApiTrackerService } from './api-tracker.service.js';
+import { BudgetManagerService } from './budget-manager.service.js';
 
 const client = new BedrockRuntimeClient({
   region: process.env.AWS_BEDROCK_REGION || 'us-east-1',
@@ -31,10 +32,23 @@ export interface AIContext {
 }
 
 export class BedrockAIService {
+  private budgetManager: BudgetManagerService;
+
+  constructor() {
+    this.budgetManager = new BudgetManagerService();
+  }
+
   /**
    * Get trading decision from Amazon Nova Lite
    */
   async getDecision(context: AIContext): Promise<AIDecision> {
+    // Check budget before making the call
+    const canMakeCall = await this.budgetManager.canMakeCall(550); // Estimated tokens
+    if (!canMakeCall) {
+      console.warn(`⚠️  Budget exhausted, skipping LLM call for ${context.symbol}`);
+      return this.getFallbackDecision(context, 'budget_exhausted');
+    }
+
     const prompt = this.buildPrompt(context);
 
     try {
@@ -64,13 +78,23 @@ export class BedrockAIService {
       const response = await client.send(command);
       const responseBody = JSON.parse(new TextDecoder().decode(response.body));
 
+      // Extract token usage from response
+      const inputTokens = responseBody.usage?.inputTokens || 0;
+      const outputTokens = responseBody.usage?.outputTokens || 0;
+      const totalTokens = inputTokens + outputTokens;
+
+      // Record token usage with budget manager
+      await this.budgetManager.recordUsage(totalTokens);
+
+      console.log(`💰 Tokens used: ${totalTokens} (input: ${inputTokens}, output: ${outputTokens})`);
+
       // Extract the JSON decision from the response
       const content = responseBody.output?.message?.content?.[0]?.text || '';
       const jsonMatch = content.match(/\{[\s\S]*\}/);
 
       if (!jsonMatch) {
         console.error('No JSON found in AI response:', content);
-        return this.getFallbackDecision(context);
+        return this.getFallbackDecision(context, 'invalid_response');
       }
 
       const decision = JSON.parse(jsonMatch[0]);
@@ -78,15 +102,15 @@ export class BedrockAIService {
 
       console.log(`🤖 AI Decision for ${context.symbol}: ${validated.action} (confidence: ${validated.confidence})`);
 
-      // Track API call
+      // Track API call with token info
       await ApiTrackerService.logApiCall({
         apiName: 'AWS Bedrock',
         endpoint: '/invoke',
         method: 'POST',
         status: 'success',
         requestSummary: `Analyze ${context.symbol} (Score: ${context.technicalIndicators.rsi?.toFixed(0) ?? 'N/A'})`,
-        responseSummary: `${validated.action}, Confidence: ${(validated.confidence * 100).toFixed(0)}%`,
-        decision: validated.action === 'HOLD' ? 'No trade - ' + validated.rationale.substring(0, 50) : `Execute ${validated.action}`,
+        responseSummary: `${validated.action}, Confidence: ${(validated.confidence * 100).toFixed(0)}%, Tokens: ${totalTokens}`,
+        decision: `${validated.action} - ${(validated.confidence * 100).toFixed(0)}% confidence`,
       });
 
       return validated;
@@ -104,7 +128,7 @@ export class BedrockAIService {
         errorMessage: error instanceof Error ? error.message : 'Unknown error',
       });
 
-      return this.getFallbackDecision(context);
+      return this.getFallbackDecision(context, 'api_error');
     }
   }
 
@@ -167,11 +191,18 @@ Respond with JSON only:`;
   /**
    * Fallback decision when AI fails
    */
-  private getFallbackDecision(context: AIContext): AIDecision {
+  private getFallbackDecision(context: AIContext, reason: string = 'unknown'): AIDecision {
+    const reasonMessages: Record<string, string> = {
+      budget_exhausted: 'Daily LLM budget exhausted. Defaulting to HOLD for safety.',
+      invalid_response: 'AI returned invalid response. Defaulting to HOLD for safety.',
+      api_error: 'AI service error occurred. Defaulting to HOLD for safety.',
+      unknown: 'AI service unavailable. Defaulting to HOLD for safety.',
+    };
+
     return {
       action: 'HOLD',
       confidence: 0.5,
-      rationale: 'AI service unavailable. Defaulting to HOLD for safety.',
+      rationale: reasonMessages[reason] || reasonMessages.unknown,
       stop_loss_pct: context.riskLimits.defaultStopLossPct,
       take_profit_pct: context.riskLimits.defaultTakeProfitPct,
     };

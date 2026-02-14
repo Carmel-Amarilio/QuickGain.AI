@@ -1,128 +1,110 @@
 import 'dotenv/config';
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
-import { TechnicalIndicatorsService, OHLCV } from '../../services/technical-indicators.service.js';
+import { StageAScorerService, ScoredCandidate } from '../../services/stage-a-scorer.service.js';
 import { BedrockAIService, AIContext } from '../../services/bedrock-ai.service.js';
-
-const prisma = new PrismaClient();
-const indicatorsService = new TechnicalIndicatorsService();
+import { AnalysisTrackerService } from '../../services/analysis-tracker.service.js';
+import { prismaClient as prisma } from '../../lib/prisma.js';
+const stageAScorerService = new StageAScorerService();
 const aiService = new BedrockAIService();
 
-const MIN_BARS_REQUIRED = 26; // Need 26 bars minimum for MACD (12+26 EMAs)
-const TOP_CANDIDATES_COUNT = 2; // Top N signals to pass to AI (reduced to save Bedrock calls)
-const MIN_SIGNAL_SCORE = 60; // Minimum score to be considered (increased to be more selective)
+// Configuration
+const TOP_N_TO_LLM = parseInt(process.env.TOP_N_TO_LLM || '30', 10);
+const MIN_QUANT_SCORE_FOR_LLM = parseInt(process.env.MIN_QUANT_SCORE_FOR_LLM || '65', 10);
 
 export async function signalAnalysisWorker(job: Job) {
+  console.log(`\n==================== SIGNAL ANALYSIS START ====================`);
   console.log(`🔍 [SignalAnalysis] Processing job ${job.id}`);
+  console.log(`🎯 2-Stage Pipeline: Stage A (all symbols) → Stage B (top ${TOP_N_TO_LLM} to LLM)`);
+  console.log(`📋 Job data:`, JSON.stringify(job.data));
 
   try {
-    // 1. Fetch all active symbols
-    const symbols = await prisma.symbol.findMany({
-      where: { isActive: true },
-      select: { id: true, symbol: true },
-    });
+    // ============================================================
+    // STAGE A: Fast Quantitative Scoring (ALL symbols)
+    // ============================================================
+    console.log('\n📊 [STAGE A] Quantitative Screening...');
+    const stageAStartTime = Date.now();
 
-    if (symbols.length === 0) {
-      console.log('⚠️  No active symbols found');
-      return { status: 'completed', signalsGenerated: 0 };
-    }
+    const stageAResult = await stageAScorerService.scoreAllSymbols();
 
-    console.log(`📊 Analyzing ${symbols.length} symbols`);
+    const stageATimeMs = Date.now() - stageAStartTime;
+    console.log(`✅ [STAGE A] Completed in ${stageATimeMs}ms`);
 
-    // 2. Process each symbol: fetch bars and calculate indicators
-    const candidates: Array<{
-      symbolId: string;
-      symbol: string;
-      score: number;
-      indicators: any;
-      currentPrice: number;
-    }> = [];
+    // Store Stage A results for analytics
+    await stageAScorerService.storeResults(stageAResult.allScored);
 
-    for (const { id: symbolId, symbol } of symbols) {
-      try {
-        // Fetch recent bars (last 100 bars to ensure enough data)
-        const bars = await prisma.marketBar.findMany({
-          where: { symbolId },
-          orderBy: { timestamp: 'desc' },
-          take: 100,
-        });
-
-        if (bars.length < MIN_BARS_REQUIRED) {
-          console.log(`⚠️  ${symbol}: Insufficient data (${bars.length} bars)`);
-          continue;
-        }
-
-        // Convert to OHLCV format (reverse to chronological order)
-        const ohlcvBars: OHLCV[] = bars.reverse().map((bar) => ({
-          timestamp: bar.timestamp,
-          open: bar.open,
-          high: bar.high,
-          low: bar.low,
-          close: bar.close,
-          volume: bar.volume,
-        }));
-
-        const currentPrice = ohlcvBars[ohlcvBars.length - 1].close;
-
-        // Calculate technical indicators
-        const indicators = indicatorsService.calculateAll(ohlcvBars, currentPrice);
-
-        // Score the signal
-        const score = indicatorsService.scoreSignal(indicators);
-
-        console.log(`  ${symbol}: Score ${score}, Price $${currentPrice.toFixed(2)}, RSI ${indicators.rsi?.toFixed(1) ?? 'N/A'}`);
-
-        if (score >= MIN_SIGNAL_SCORE) {
-          candidates.push({ symbolId, symbol, score, indicators, currentPrice });
-        }
-      } catch (error) {
-        console.error(`❌ Error analyzing ${symbol}:`, error);
-      }
-    }
-
-    console.log(`✅ Found ${candidates.length} candidates above threshold`);
-
-    if (candidates.length === 0) {
-      return { status: 'completed', signalsGenerated: 0 };
-    }
-
-    // 3. Sort by score and take top N
-    const topCandidates = candidates
-      .sort((a, b) => b.score - a.score)
-      .slice(0, TOP_CANDIDATES_COUNT);
-
-    // 4. Store candidates in database
-    const storedCandidates = await Promise.all(
-      topCandidates.map(async (candidate) => {
-        // Determine signal type based on score
-        let signalType = 'HOLD';
-        if (candidate.score >= 65) signalType = 'BUY';
-        else if (candidate.score <= 35) signalType = 'SELL';
-
-        return prisma.candidateSignal.create({
-          data: {
-            symbolId: candidate.symbolId,
-            signalType,
-            score: candidate.score,
-            features: candidate.indicators as any,
-            timestamp: new Date(),
+    // Track all Stage A results (including those that didn't qualify)
+    await Promise.all(
+      stageAResult.allScored.map(candidate =>
+        AnalysisTrackerService.recordAnalysis({
+          symbol: candidate.symbol,
+          timestamp: new Date(),
+          stageA: {
+            technicalScore: candidate.technicalScore,
+            eventScore: candidate.eventScore,
+            compositeScore: candidate.compositeScore,
+            passedThreshold: candidate.compositeScore >= MIN_QUANT_SCORE_FOR_LLM,
+            threshold: MIN_QUANT_SCORE_FOR_LLM,
+            indicators: {
+              rsi: candidate.indicators.rsi,
+              macdHistogram: candidate.indicators.macd?.histogram,
+              emaCrossover: candidate.indicators.ema?.crossover,
+              vwapDistance: candidate.indicators.vwapDistance,
+            },
+            triggers: candidate.triggers,
           },
-        });
-      })
+        })
+      )
     );
 
-    console.log(`💾 Stored ${storedCandidates.length} candidate signals`);
+    // Check if we have any qualified candidates
+    if (stageAResult.qualified.length === 0) {
+      console.log('⚠️  No candidates qualified for Stage B');
+      return {
+        status: 'completed',
+        stageA: stageAResult.stats,
+        stageB: { processed: 0, decisions: 0 },
+        signalsGenerated: 0,
+      };
+    }
 
-    // 5. Get AI decisions for top candidates
+    // ============================================================
+    // STAGE B: AI Decision Making (Top N candidates only)
+    // ============================================================
+    console.log(`\n🤖 [STAGE B] AI Analysis (Top ${TOP_N_TO_LLM} candidates)...`);
+    const stageBStartTime = Date.now();
+
+    // Select top N candidates for AI analysis
+    const topCandidates = stageAScorerService.getTopCandidates(
+      stageAResult.qualified,
+      TOP_N_TO_LLM
+    );
+
+    console.log(
+      `  Selected ${topCandidates.length} candidates: ${topCandidates
+        .slice(0, 5)
+        .map(c => c.symbol)
+        .join(', ')}${topCandidates.length > 5 ? '...' : ''}`
+    );
+
+    // Store candidates in database (for tracking)
+    const storedCandidates = await storeCandidateSignals(topCandidates);
+
+    // Get portfolio context for risk management
     const portfolio = await getPortfolioContext();
+
+    // Process each candidate through AI
+    let decisionsGenerated = 0;
 
     for (let i = 0; i < topCandidates.length; i++) {
       const candidate = topCandidates[i];
       const candidateSignal = storedCandidates[i];
-      try {
-        console.log(`🤖 Getting AI decision for ${candidate.symbol}...`);
 
-        // Fetch recent news (optional)
+      try {
+        console.log(
+          `  [${i + 1}/${topCandidates.length}] Analyzing ${candidate.symbol} (score: ${candidate.compositeScore.toFixed(1)})...`
+        );
+
+        // Fetch recent news
         const recentNews = await prisma.newsItem.findMany({
           where: {
             symbolId: candidate.symbolId,
@@ -140,7 +122,7 @@ export async function signalAnalysisWorker(job: Job) {
           symbol: candidate.symbol,
           currentPrice: candidate.currentPrice,
           technicalIndicators: candidate.indicators,
-          recentHeadlines: recentNews.map((news) => ({
+          recentHeadlines: recentNews.map(news => ({
             title: news.title,
             sentiment: news.sentiment ?? undefined,
           })),
@@ -164,27 +146,112 @@ export async function signalAnalysisWorker(job: Job) {
             timestamp: new Date(),
             metadata: {
               agent_type: 'bedrock_nova_lite',
-              technical_score: candidate.score,
+              technical_score: candidate.technicalScore,
+              composite_score: candidate.compositeScore,
+              event_score: candidate.eventScore,
+              triggers: candidate.triggers,
             } as any,
           },
         });
 
-        console.log(`✅ Stored AI decision for ${candidate.symbol}: ${decision.action} (${(decision.confidence * 100).toFixed(0)}%)`);
+        // Track Stage B result with full details
+        await AnalysisTrackerService.recordAnalysis({
+          symbol: candidate.symbol,
+          timestamp: new Date(),
+          stageA: {
+            technicalScore: candidate.technicalScore,
+            eventScore: candidate.eventScore,
+            compositeScore: candidate.compositeScore,
+            passedThreshold: true,
+            threshold: MIN_QUANT_SCORE_FOR_LLM,
+            indicators: {
+              rsi: candidate.indicators.rsi,
+              macdHistogram: candidate.indicators.macd?.histogram,
+              emaCrossover: candidate.indicators.ema?.crossover,
+              vwapDistance: candidate.indicators.vwapDistance,
+            },
+            triggers: candidate.triggers,
+          },
+          stageB: {
+            analyzed: true,
+            action: decision.action,
+            confidence: decision.confidence,
+            confidencePct: `${(decision.confidence * 100).toFixed(0)}%`,
+            rationale: decision.rationale,
+            recommendedAction:
+              (decision.action === 'BUY' || decision.action === 'SELL') &&
+              decision.confidence >= 0.6,
+          },
+        });
+
+        decisionsGenerated++;
+        console.log(
+          `    ✅ ${decision.action} (${(decision.confidence * 100).toFixed(0)}% confidence)`
+        );
       } catch (error) {
-        console.error(`❌ Error getting AI decision for ${candidate.symbol}:`, error);
+        console.error(`    ❌ Error getting AI decision for ${candidate.symbol}:`, error);
       }
     }
 
+    const stageBTimeMs = Date.now() - stageBStartTime;
+    console.log(`✅ [STAGE B] Completed ${decisionsGenerated} decisions in ${stageBTimeMs}ms`);
+
+    // ============================================================
+    // Summary
+    // ============================================================
+    const totalTimeMs = Date.now() - stageAStartTime;
+    console.log(`\n📈 [PIPELINE SUMMARY]`);
+    console.log(`  Total time: ${totalTimeMs}ms`);
+    console.log(`  Stage A: ${stageAResult.stats.scored} scored, ${stageAResult.qualified.length} qualified`);
+    console.log(`  Stage B: ${decisionsGenerated} AI decisions generated`);
+    console.log(`  Efficiency: ${(totalTimeMs / stageAResult.stats.totalSymbols).toFixed(1)}ms per symbol`);
+
     return {
       status: 'completed',
-      signalsGenerated: topCandidates.length,
-      topSymbols: topCandidates.map((c) => c.symbol),
+      stageA: stageAResult.stats,
+      stageB: {
+        processed: topCandidates.length,
+        decisions: decisionsGenerated,
+        timeMs: stageBTimeMs,
+      },
+      signalsGenerated: decisionsGenerated,
+      topSymbols: topCandidates.slice(0, 10).map(c => c.symbol),
+      totalTimeMs,
       timestamp: new Date().toISOString(),
     };
   } catch (error) {
     console.error('❌ Signal analysis worker error:', error);
     throw error;
   }
+}
+
+/**
+ * Store candidate signals in database
+ */
+async function storeCandidateSignals(candidates: ScoredCandidate[]) {
+  return Promise.all(
+    candidates.map(async candidate => {
+      // Determine signal type based on composite score
+      let signalType = 'HOLD';
+      if (candidate.compositeScore >= 65) signalType = 'BUY';
+      else if (candidate.compositeScore <= 35) signalType = 'SELL';
+
+      return prisma.candidateSignal.create({
+        data: {
+          symbolId: candidate.symbolId,
+          signalType,
+          score: candidate.compositeScore,
+          features: candidate.indicators as any,
+          timestamp: new Date(),
+          metadata: {
+            technical_score: candidate.technicalScore,
+            event_score: candidate.eventScore,
+            triggers: candidate.triggers,
+          } as any,
+        },
+      });
+    })
+  );
 }
 
 /**

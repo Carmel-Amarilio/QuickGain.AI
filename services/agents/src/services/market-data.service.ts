@@ -1,22 +1,13 @@
-import { PrismaClient } from '@prisma/client';
 import { FinnhubService } from './finnhub.service.js';
-
-const prisma = new PrismaClient();
+import { getUniverseSymbols } from '../data/symbol-universes.js';
+import { prismaClient as prisma } from '../lib/prisma.js';
 let finnhub: FinnhubService;
 
-// Initial stock universe - Top 10 mega-cap tech stocks
-export const STOCK_UNIVERSE = [
-  { symbol: 'AAPL', name: 'Apple Inc.', exchange: 'NASDAQ' },
-  { symbol: 'MSFT', name: 'Microsoft Corporation', exchange: 'NASDAQ' },
-  { symbol: 'GOOGL', name: 'Alphabet Inc.', exchange: 'NASDAQ' },
-  { symbol: 'AMZN', name: 'Amazon.com Inc.', exchange: 'NASDAQ' },
-  { symbol: 'NVDA', name: 'NVIDIA Corporation', exchange: 'NASDAQ' },
-  { symbol: 'META', name: 'Meta Platforms Inc.', exchange: 'NASDAQ' },
-  { symbol: 'TSLA', name: 'Tesla Inc.', exchange: 'NASDAQ' },
-  { symbol: 'AMD', name: 'Advanced Micro Devices Inc.', exchange: 'NASDAQ' },
-  { symbol: 'NFLX', name: 'Netflix Inc.', exchange: 'NASDAQ' },
-  { symbol: 'SPY', name: 'SPDR S&P 500 ETF Trust', exchange: 'NYSE' },
-];
+// Configuration from environment
+const UNIVERSE_SOURCE = process.env.UNIVERSE_SOURCE || 'LIQUID_200';
+const UNIVERSE_SIZE = parseInt(process.env.UNIVERSE_SIZE || '200', 10);
+const BATCH_SIZE = 50; // Process 50 symbols per batch
+const CONCURRENT_BATCHES = 10; // Process 10 batches in parallel
 
 export class MarketDataService {
   constructor() {
@@ -26,37 +17,55 @@ export class MarketDataService {
   }
 
   /**
-   * Initialize stock universe in database
+   * Initialize stock universe in database from configured source
    */
   async initializeUniverse(): Promise<void> {
-    console.log('📊 Initializing stock universe...');
+    console.log(`📊 Initializing ${UNIVERSE_SOURCE} universe (${UNIVERSE_SIZE} symbols)...`);
 
-    for (const stock of STOCK_UNIVERSE) {
-      await prisma.symbol.upsert({
-        where: { symbol: stock.symbol },
-        update: {
-          name: stock.name,
-          exchange: stock.exchange,
-          type: 'STOCK',
-          currency: 'USD',
-          isActive: true,
-        },
-        create: {
-          symbol: stock.symbol,
-          name: stock.name,
-          exchange: stock.exchange,
-          type: 'STOCK',
-          currency: 'USD',
-          isActive: true,
-        },
-      });
+    try {
+      const symbols = getUniverseSymbols(UNIVERSE_SOURCE, UNIVERSE_SIZE);
+
+      let upsertedCount = 0;
+
+      for (const symbolDef of symbols) {
+        await prisma.symbol.upsert({
+          where: { symbol: symbolDef.symbol },
+          update: {
+            name: symbolDef.name,
+            exchange: symbolDef.exchange,
+            type: symbolDef.sector === 'ETF' ? 'ETF' : 'STOCK',
+            currency: 'USD',
+            isActive: true,
+            marketCap: symbolDef.marketCap,
+            avgVolume: symbolDef.avgVolume,
+            sector: symbolDef.sector,
+            activationSource: UNIVERSE_SOURCE,
+          },
+          create: {
+            symbol: symbolDef.symbol,
+            name: symbolDef.name,
+            exchange: symbolDef.exchange,
+            type: symbolDef.sector === 'ETF' ? 'ETF' : 'STOCK',
+            currency: 'USD',
+            isActive: true,
+            marketCap: symbolDef.marketCap,
+            avgVolume: symbolDef.avgVolume,
+            sector: symbolDef.sector,
+            activationSource: UNIVERSE_SOURCE,
+          },
+        });
+        upsertedCount++;
+      }
+
+      console.log(`✅ Initialized ${upsertedCount} symbols from ${UNIVERSE_SOURCE}`);
+    } catch (error) {
+      console.error('❌ Failed to initialize universe:', (error as Error).message);
+      throw error;
     }
-
-    console.log(`✅ Initialized ${STOCK_UNIVERSE.length} symbols`);
   }
 
   /**
-   * Collect current market data for all active symbols
+   * Collect current market data for all active symbols with parallel batching
    */
   async collectMarketData(): Promise<number> {
     console.log('📈 Collecting market data...');
@@ -71,8 +80,54 @@ export class MarketDataService {
       return this.collectMarketData();
     }
 
+    console.log(`  Processing ${symbols.length} symbols in batches of ${BATCH_SIZE}...`);
+
+    // Split symbols into batches
+    const batches = this.createBatches(symbols, BATCH_SIZE);
     let successCount = 0;
     const timestamp = new Date();
+
+    // Process batches in parallel (CONCURRENT_BATCHES at a time)
+    for (let i = 0; i < batches.length; i += CONCURRENT_BATCHES) {
+      const batchGroup = batches.slice(i, i + CONCURRENT_BATCHES);
+
+      const results = await Promise.allSettled(
+        batchGroup.map(batch => this.processBatch(batch, timestamp))
+      );
+
+      // Count successes
+      results.forEach(result => {
+        if (result.status === 'fulfilled') {
+          successCount += result.value;
+        }
+      });
+
+      console.log(`  Processed batches ${i + 1}-${Math.min(i + CONCURRENT_BATCHES, batches.length)} of ${batches.length}`);
+    }
+
+    console.log(`✅ Collected data for ${successCount}/${symbols.length} symbols`);
+    return successCount;
+  }
+
+  /**
+   * Helper: Create batches from array
+   */
+  private createBatches<T>(items: T[], batchSize: number): T[][] {
+    const batches: T[][] = [];
+    for (let i = 0; i < items.length; i += batchSize) {
+      batches.push(items.slice(i, i + batchSize));
+    }
+    return batches;
+  }
+
+  /**
+   * Helper: Process a single batch of symbols
+   */
+  private async processBatch(
+    symbols: any[],
+    timestamp: Date
+  ): Promise<number> {
+    let successCount = 0;
 
     for (const symbolRecord of symbols) {
       try {
@@ -93,29 +148,28 @@ export class MarketDataService {
         });
 
         successCount++;
-        console.log(`  ✓ ${symbolRecord.symbol}: $${quote.c.toFixed(2)} (${quote.dp > 0 ? '+' : ''}${quote.dp.toFixed(2)}%)`);
 
-        // Rate limiting: wait 100ms between requests (600 req/min max)
+        // Rate limiting: wait 100ms between requests within batch
         await new Promise(resolve => setTimeout(resolve, 100));
       } catch (error) {
-        console.error(`  ✗ Failed to fetch ${symbolRecord.symbol}:`, error.message);
+        console.error(`  ✗ Failed to fetch ${symbolRecord.symbol}:`, (error as Error).message);
       }
     }
 
-    console.log(`✅ Collected data for ${successCount}/${symbols.length} symbols`);
     return successCount;
   }
 
   /**
    * Collect news for active symbols (limited to save API calls)
+   * Default limit: 30 symbols to stay within NewsAPI rate limits
    */
-  async collectNews(limit?: number): Promise<number> {
-    console.log('📰 Collecting news...');
+  async collectNews(limit: number = 30): Promise<number> {
+    console.log(`📰 Collecting news for up to ${limit} symbols...`);
 
     const symbols = await prisma.symbol.findMany({
       where: { isActive: true },
       select: { id: true, symbol: true },
-      take: limit, // Limit number of symbols to fetch news for
+      take: limit, // Limit to save API calls (will be enhanced with caching in Phase 4)
     });
 
     const today = new Date();
@@ -127,38 +181,45 @@ export class MarketDataService {
 
     let newsCount = 0;
 
-    for (const symbolRecord of symbols) {
-      try {
-        const news = await finnhub.getCompanyNews(
-          symbolRecord.symbol,
-          fromDate,
-          toDate
-        );
+    // Process news collection in batches (smaller batches for API rate limits)
+    const newsBatches = this.createBatches(symbols, 10);
 
-        for (const article of news.slice(0, 5)) { // Keep top 5 news per symbol
-          await prisma.newsItem.create({
-            data: {
-              symbolId: symbolRecord.id,
-              title: article.headline,
-              source: article.source,
-              url: article.url,
-              publishedAt: new Date(article.datetime * 1000),
-              sentiment: null, // Will be analyzed by AI later
-            },
-          });
-          newsCount++;
+    for (let i = 0; i < newsBatches.length; i++) {
+      const batch = newsBatches[i];
+
+      for (const symbolRecord of batch) {
+        try {
+          const news = await finnhub.getCompanyNews(
+            symbolRecord.symbol,
+            fromDate,
+            toDate
+          );
+
+          for (const article of news.slice(0, 5)) { // Keep top 5 news per symbol
+            await prisma.newsItem.create({
+              data: {
+                symbolId: symbolRecord.id,
+                title: article.headline,
+                source: article.source,
+                url: article.url,
+                publishedAt: new Date(article.datetime * 1000),
+                sentiment: null, // Will be analyzed by AI later
+              },
+            });
+            newsCount++;
+          }
+
+          // Rate limiting
+          await new Promise(resolve => setTimeout(resolve, 100));
+        } catch (error) {
+          console.error(`  ✗ Failed to fetch news for ${symbolRecord.symbol}:`, (error as Error).message);
         }
-
-        console.log(`  ✓ ${symbolRecord.symbol}: ${news.length} articles`);
-
-        // Rate limiting
-        await new Promise(resolve => setTimeout(resolve, 100));
-      } catch (error) {
-        console.error(`  ✗ Failed to fetch news for ${symbolRecord.symbol}:`, error.message);
       }
+
+      console.log(`  Processed news batch ${i + 1}/${newsBatches.length}`);
     }
 
-    console.log(`✅ Collected ${newsCount} news articles`);
+    console.log(`✅ Collected ${newsCount} news articles for ${symbols.length} symbols`);
     return newsCount;
   }
 

@@ -1,8 +1,6 @@
 import 'dotenv/config';
-import { PrismaClient } from '@prisma/client';
 import { SettingsService } from './settings.service.js';
-
-const prisma = new PrismaClient();
+import { prismaClient as prisma } from '../lib/prisma.js';
 const settingsService = new SettingsService();
 
 export interface RiskCheckResult {
@@ -88,9 +86,7 @@ export class RiskManagerService {
       return { approved: true }; // Only check for new positions
     }
 
-    const openPositions = await prisma.position.count({
-      where: { status: 'OPEN' },
-    });
+    const openPositions = await prisma.position.count();
 
     const config = await settingsService.getTradingConfig();
     const maxPositions = config.max_open_positions;
@@ -109,11 +105,11 @@ export class RiskManagerService {
    * Check if position size is within limits
    */
   private async checkPositionSize(request: TradeRequest): Promise<RiskCheckResult> {
-    const portfolio = await prisma.portfolio.findFirst({
-      orderBy: { last_updated: 'desc' },
+    const portfolio = await prisma.portfolioSnapshot.findFirst({
+      orderBy: { timestamp: 'desc' },
     });
 
-    const totalEquity = portfolio?.total_equity.toNumber() ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
+    const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
     const positionValue = request.quantity * request.price;
     const positionSizePct = (positionValue / totalEquity) * 100;
 
@@ -143,12 +139,12 @@ export class RiskManagerService {
       return { approved: true }; // Only check for new positions
     }
 
-    const portfolio = await prisma.portfolio.findFirst({
-      orderBy: { last_updated: 'desc' },
+    const portfolio = await prisma.portfolioSnapshot.findFirst({
+      orderBy: { timestamp: 'desc' },
     });
 
-    const totalEquity = portfolio?.total_equity.toNumber() ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
-    const currentPositionsValue = portfolio?.positions_value.toNumber() ?? 0;
+    const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
+    const currentPositionsValue = portfolio?.exposure ?? 0;
     const newPositionValue = request.quantity * request.price;
     const totalExposureValue = currentPositionsValue + newPositionValue;
     const totalExposurePct = (totalExposureValue / totalEquity) * 100;
@@ -176,21 +172,21 @@ export class RiskManagerService {
     // Get all closed trades from today
     const todayTrades = await prisma.trade.findMany({
       where: {
-        exit_timestamp: {
+        exitTime: {
           gte: today,
         },
       },
-      select: { realized_pnl: true },
+      select: { netPnl: true },
     });
 
-    const totalDailyPnL = todayTrades.reduce((sum, trade) => sum + trade.realized_pnl.toNumber(), 0);
+    const totalDailyPnL = todayTrades.reduce((sum, trade) => sum + trade.netPnl, 0);
 
     // Get portfolio context
-    const portfolio = await prisma.portfolio.findFirst({
-      orderBy: { last_updated: 'desc' },
+    const portfolio = await prisma.portfolioSnapshot.findFirst({
+      orderBy: { timestamp: 'desc' },
     });
 
-    const totalEquity = portfolio?.total_equity.toNumber() ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
+    const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
     const dailyLossPct = (Math.abs(totalDailyPnL) / totalEquity) * 100;
 
     const config = await settingsService.getTradingConfig();
@@ -235,8 +231,8 @@ export class RiskManagerService {
   ): Promise<number> {
     // Get historical win rate for this symbol (last 20 trades)
     const recentTrades = await prisma.trade.findMany({
-      where: { symbol },
-      orderBy: { exit_timestamp: 'desc' },
+      where: { symbolId: symbol },
+      orderBy: { exitTime: 'desc' },
       take: 20,
     });
 
@@ -245,7 +241,7 @@ export class RiskManagerService {
       return this.calculateConservativeSize(price);
     }
 
-    const wins = recentTrades.filter((t) => t.realized_pnl.toNumber() > 0).length;
+    const wins = recentTrades.filter((t) => t.netPnl > 0).length;
     const winRate = wins / recentTrades.length;
     const riskRewardRatio = takeProfitPct / stopLossPct;
 
@@ -255,11 +251,11 @@ export class RiskManagerService {
     // Use fractional Kelly (25% of full Kelly for safety)
     kellyPct = Math.max(0, Math.min(kellyPct * 0.25, 0.15)); // Cap at 15% equity
 
-    const portfolio = await prisma.portfolio.findFirst({
-      orderBy: { last_updated: 'desc' },
+    const portfolio = await prisma.portfolioSnapshot.findFirst({
+      orderBy: { timestamp: 'desc' },
     });
 
-    const totalEquity = portfolio?.total_equity.toNumber() ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
+    const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
     const positionValue = totalEquity * kellyPct;
     const quantity = Math.floor(positionValue / price);
 
@@ -272,11 +268,11 @@ export class RiskManagerService {
    * Calculate conservative position size (fallback)
    */
   private async calculateConservativeSize(price: number): Promise<number> {
-    const portfolio = await prisma.portfolio.findFirst({
-      orderBy: { last_updated: 'desc' },
+    const portfolio = await prisma.portfolioSnapshot.findFirst({
+      orderBy: { timestamp: 'desc' },
     });
 
-    const totalEquity = portfolio?.total_equity.toNumber() ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
+    const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
     const config = await settingsService.getTradingConfig();
     const maxPositionSizePct = config.max_position_size_pct;
 

@@ -6,9 +6,9 @@ import { AppModule } from './app.module';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // Enable CORS
+  // Enable CORS (allow both 8080 and 8082 for dev flexibility)
   app.enableCors({
-    origin: process.env.FRONTEND_URL || 'http://localhost:8080',
+    origin: ['http://localhost:8080', 'http://localhost:8082'],
     credentials: true,
   });
 

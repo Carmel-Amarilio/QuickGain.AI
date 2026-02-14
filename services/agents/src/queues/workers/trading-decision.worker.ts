@@ -1,11 +1,9 @@
 import 'dotenv/config';
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import { RiskManagerService } from '../../services/risk-manager.service.js';
 import { SimulationExecutorService } from '../../services/simulation-executor.service.js';
 import { FinnhubService } from '../../services/finnhub.service.js';
-
-const prisma = new PrismaClient();
+import { prismaClient as prisma } from '../../lib/prisma.js';
 const riskManager = new RiskManagerService();
 const executor = new SimulationExecutorService();
 const finnhub = new FinnhubService();
@@ -129,11 +127,10 @@ async function handleBuyDecision(decision: any, symbolName: string, currentPrice
     // Log rejection
     await prisma.eventLog.create({
       data: {
-        eventType: 'TRADE_REJECTED',
-        severity: 'WARNING',
+        level: 'WARNING',
+        category: 'RISK',
         message: `${symbolName} BUY rejected: ${riskCheck.reason}`,
         metadata: { decisionId: decision.id, quantity, price: currentPrice } as any,
-        timestamp: new Date(),
       },
     });
 

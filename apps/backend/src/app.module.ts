@@ -8,6 +8,9 @@ import { TradingModule } from './modules/trading/trading.module';
 import { SignalsModule } from './modules/signals/signals.module';
 import { SymbolsModule } from './modules/symbols/symbols.module';
 import { ActivityModule } from './modules/activity/activity.module';
+import { AnalysisModule } from './modules/analysis/analysis.module';
+import { SettingsModule } from './modules/settings/settings.module';
+import { UniverseModule } from './modules/universe/universe.module';
 
 @Module({
   imports: [
@@ -28,6 +31,9 @@ import { ActivityModule } from './modules/activity/activity.module';
     SignalsModule,
     SymbolsModule,
     ActivityModule,
+    AnalysisModule,
+    SettingsModule,
+    UniverseModule,
   ],
 })
 export class AppModule {}

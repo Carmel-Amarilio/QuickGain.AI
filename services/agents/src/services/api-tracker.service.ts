@@ -1,6 +1,4 @@
-import { PrismaClient } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { prismaClient as prisma } from '../lib/prisma.js';
 
 interface ApiCallLog {
   apiName: string;

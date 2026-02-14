@@ -29,6 +29,7 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    command: redis-server --appendonly yes --appendfsync everysec
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -113,9 +114,11 @@ services:
       - ./packages/shared:/app/packages/shared
       - /app/node_modules
       - /app/services/agents/node_modules
+      - agent_logs:/app/services/agents/logs
+      - agent_cache:/app/services/agents/.cache
     networks:
       - quickgain-network
-    command: pnpm --filter @quickgain/agents dev
+    command: sh -c "cd /app/apps/backend && npx prisma generate && cd /app && pnpm --filter @quickgain/agents dev"
 
 networks:
   quickgain-network:
@@ -123,4 +126,10 @@ networks:
 
 volumes:
   postgres_data:
+    driver: local
   redis_data:
+    driver: local
+  agent_logs:
+    driver: local
+  agent_cache:
+    driver: local

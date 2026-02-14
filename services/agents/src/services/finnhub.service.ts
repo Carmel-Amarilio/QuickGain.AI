@@ -67,7 +67,7 @@ export class FinnhubService {
       throw new Error(`Finnhub API error: ${response.status} ${response.statusText}`);
     }
 
-    return response.json();
+    return response.json() as Promise<T>;
   }
 
   /**
@@ -86,7 +86,7 @@ export class FinnhubService {
         status: 'success',
         requestSummary: `Get ${symbol} price`,
         responseSummary: `$${quote.c.toFixed(2)} (${quote.dp >= 0 ? '+' : ''}${quote.dp.toFixed(2)}%)`,
-        decision: 'Stored market data',
+        decision: `Data collected for ${symbol}`,
       });
 
       return quote;

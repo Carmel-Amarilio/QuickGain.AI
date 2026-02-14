@@ -22,7 +22,7 @@ interface Trade {
 export default function Trades() {
   const { data: trades, isLoading } = useQuery<Trade[]>({
     queryKey: ['trades'],
-    queryFn: api.getTrades,
+    queryFn: () => api.getTrades(7), // Get last 7 days of trades
     refetchInterval: 10000, // Refresh every 10 seconds
   });
 
