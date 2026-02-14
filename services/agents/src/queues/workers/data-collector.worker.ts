@@ -1,27 +1,28 @@
 import { Job } from 'bullmq';
 import { marketScanner } from '../../services/market-scanner.service.js';
-import { universeBuilder } from '../../services/universe-builder.service.js';
+import { universeBuilderV2 } from '../../services/universe-builder-v2.service.js';
 
 export async function dataCollectorWorker(job: Job) {
   console.log(`\n🤖 [DataCollector] Processing job ${job.id}`);
   console.log(`   Timestamp: ${job.data.timestamp}`);
 
   try {
-    // Step 1: Rebuild universe periodically (hot symbol discovery)
+    // Step 1: Rebuild universe periodically using V2 (News-first + Quote-wide)
     // Config: UNIVERSE_SCAN_INTERVAL_MINUTES (default: 15 min)
     const rebuildIntervalMs = parseInt(process.env.UNIVERSE_SCAN_INTERVAL_MINUTES || '15', 10) * 60 * 1000;
 
-    let universe = await universeBuilder.getCurrentUniverse();
+    let universe = await universeBuilderV2.getCurrentUniverse();
     const shouldRebuild = !universe ||
       (new Date().getTime() - universe.timestamp.getTime()) >= rebuildIntervalMs;
 
     if (shouldRebuild) {
-      console.log('🔄 Rebuilding universe (discovering hot symbols)...');
-      await universeBuilder.buildUniverse();
-      universe = await universeBuilder.getCurrentUniverse();
+      console.log('🔄 Rebuilding universe V2 (News-first + Quote-wide)...');
+      universe = await universeBuilderV2.buildUniverse();
     } else {
       const ageMinutes = Math.floor((new Date().getTime() - universe.timestamp.getTime()) / 60000);
-      console.log(`✅ Using cached universe (${ageMinutes} min old, ${universe.totalSymbols} symbols)`);
+      const totalCount = universe.metrics.totalCount;
+      const breakdown = `${universe.metrics.pinnedCount} pinned + ${universe.metrics.hotCount} hot`;
+      console.log(`✅ Using cached universe (${ageMinutes} min old, ${totalCount} symbols: ${breakdown})`);
     }
 
     // Step 2: Run multi-tier market scan

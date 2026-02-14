@@ -5,6 +5,8 @@ import {
   OHLCV,
 } from './technical-indicators.service.js';
 import { EventTriggerService } from './event-trigger.service.js';
+import { FinnhubService, Quote } from './finnhub.service.js';
+import { rateLimiter } from './rate-limiter.service.js';
 import { prismaClient as prisma } from '../lib/prisma.js';
 
 // Configuration
@@ -47,10 +49,12 @@ export interface StageAResult {
 export class StageAScorerService {
   private indicatorsService: TechnicalIndicatorsService;
   private eventTriggerService: EventTriggerService;
+  private finnhubService: FinnhubService;
 
   constructor() {
     this.indicatorsService = new TechnicalIndicatorsService();
     this.eventTriggerService = new EventTriggerService();
+    this.finnhubService = new FinnhubService();
   }
 
   /**
@@ -170,9 +174,11 @@ export class StageAScorerService {
     bars: any[]
   ): Promise<ScoredCandidate | null> {
     try {
-      // Check if we have enough data
+      // Check if we have enough data for full technical analysis
       if (bars.length < MIN_BARS_REQUIRED) {
-        return null; // Insufficient data
+        // FALLBACK: Fetch current quote and do basic scoring
+        // This ensures ALL symbols get scored, not just those with cached bars
+        return await this.scoreFromQuote(symbolId, symbol);
       }
 
       // Convert to OHLCV format (reverse to chronological order)
@@ -226,6 +232,81 @@ export class StageAScorerService {
     } catch (error) {
       console.error(`  ✗ Error scoring ${symbol}:`, (error as Error).message);
       throw error; // Will be caught by Promise.allSettled
+    }
+  }
+
+  /**
+   * Score a symbol using quote-only data (fallback for symbols without bars)
+   * This ensures ALL symbols get scored, even without historical data
+   */
+  private async scoreFromQuote(
+    symbolId: string,
+    symbol: string
+  ): Promise<ScoredCandidate | null> {
+    try {
+      // Wait for rate limit token
+      await rateLimiter.waitForTokens('finnhub', 1);
+
+      // Fetch current quote
+      const quote = await this.finnhubService.getQuote(symbol);
+
+      // Basic scoring from quote data only (no technical indicators)
+      // Score components:
+      // 1. Price momentum (0-40 pts): Based on percent change
+      // 2. Intraday range (0-30 pts): Volatility indicator
+      // 3. Gap analysis (0-30 pts): Open vs previous close
+
+      let score = 0;
+
+      // 1. Price momentum (abs value - we care about movement, not direction)
+      const absChange = Math.abs(quote.dp);
+      const momentumScore = Math.min(40, absChange * 8); // 5% = 40pts
+      score += momentumScore;
+
+      // 2. Intraday range (volatility)
+      const rangePct = ((quote.h - quote.l) / quote.pc) * 100;
+      const rangeScore = Math.min(30, rangePct * 6); // 5% range = 30pts
+      score += rangeScore;
+
+      // 3. Gap analysis
+      const gapPct = Math.abs((quote.o - quote.pc) / quote.pc) * 100;
+      const gapScore = Math.min(30, gapPct * 15); // 2% gap = 30pts
+      score += gapScore;
+
+      // Create minimal indicators object (no technical analysis available)
+      const indicators: TechnicalIndicators = {
+        rsi: 50, // Neutral default
+        macd: undefined,
+        ema: undefined,
+        bollingerBands: undefined,
+        vwapDistance: 0,
+        atr: undefined,
+      };
+
+      // Create minimal OHLCV bar from quote
+      const currentBar: OHLCV = {
+        timestamp: new Date(quote.t * 1000),
+        open: quote.o,
+        high: quote.h,
+        low: quote.l,
+        close: quote.c,
+        volume: 0, // Not available in quote
+      };
+
+      return {
+        symbolId,
+        symbol,
+        currentPrice: quote.c,
+        technicalScore: Math.min(100, Math.max(0, score)),
+        eventScore: 0, // No event triggers without historical data
+        compositeScore: Math.min(100, Math.max(0, score)),
+        indicators,
+        triggers: undefined,
+        bars: [currentBar],
+      };
+    } catch (error) {
+      console.error(`  ✗ Error fetching quote for ${symbol}:`, (error as Error).message);
+      return null; // Skip if quote fetch fails
     }
   }
 

@@ -79,8 +79,15 @@ export async function signalAnalysisWorker(job: Job) {
       TOP_N_TO_LLM
     );
 
+    // LLM Metrics tracking
+    const llmCandidatesSelected = topCandidates.length;
+    let llmCallsMade = 0;
+    let decisionsGenerated = 0;
+
+    console.log(`📊 [LLM Metrics]`);
+    console.log(`  llmCandidatesSelected: ${llmCandidatesSelected} (qualified and selected for AI)`);
     console.log(
-      `  Selected ${topCandidates.length} candidates: ${topCandidates
+      `  Top candidates: ${topCandidates
         .slice(0, 5)
         .map(c => c.symbol)
         .join(', ')}${topCandidates.length > 5 ? '...' : ''}`
@@ -91,9 +98,6 @@ export async function signalAnalysisWorker(job: Job) {
 
     // Get portfolio context for risk management
     const portfolio = await getPortfolioContext();
-
-    // Process each candidate through AI
-    let decisionsGenerated = 0;
 
     for (let i = 0; i < topCandidates.length; i++) {
       const candidate = topCandidates[i];
@@ -131,6 +135,7 @@ export async function signalAnalysisWorker(job: Job) {
         };
 
         // Get AI decision
+        llmCallsMade++; // Track actual LLM API call
         const decision = await aiService.getDecision(aiContext);
 
         // Store AI decision
@@ -194,7 +199,11 @@ export async function signalAnalysisWorker(job: Job) {
     }
 
     const stageBTimeMs = Date.now() - stageBStartTime;
-    console.log(`✅ [STAGE B] Completed ${decisionsGenerated} decisions in ${stageBTimeMs}ms`);
+    console.log(`\n✅ [STAGE B] Completed in ${stageBTimeMs}ms`);
+    console.log(`📊 [LLM Metrics Summary]`);
+    console.log(`  llmCandidatesSelected: ${llmCandidatesSelected}`);
+    console.log(`  llmCallsMade: ${llmCallsMade}`);
+    console.log(`  decisionsGenerated: ${decisionsGenerated}`);
 
     // ============================================================
     // Summary
@@ -203,15 +212,16 @@ export async function signalAnalysisWorker(job: Job) {
     console.log(`\n📈 [PIPELINE SUMMARY]`);
     console.log(`  Total time: ${totalTimeMs}ms`);
     console.log(`  Stage A: ${stageAResult.stats.scored} scored, ${stageAResult.qualified.length} qualified`);
-    console.log(`  Stage B: ${decisionsGenerated} AI decisions generated`);
+    console.log(`  Stage B: ${llmCandidatesSelected} selected → ${llmCallsMade} LLM calls → ${decisionsGenerated} decisions`);
     console.log(`  Efficiency: ${(totalTimeMs / stageAResult.stats.totalSymbols).toFixed(1)}ms per symbol`);
 
     return {
       status: 'completed',
       stageA: stageAResult.stats,
       stageB: {
-        processed: topCandidates.length,
-        decisions: decisionsGenerated,
+        llmCandidatesSelected,
+        llmCallsMade,
+        decisionsGenerated,
         timeMs: stageBTimeMs,
       },
       signalsGenerated: decisionsGenerated,
