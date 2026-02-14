@@ -26,4 +26,10 @@ export class PortfolioController {
     const daysInt = days ? parseInt(days) : 30;
     return this.portfolioService.getPerformanceMetrics(daysInt);
   }
+
+  @Get('summary')
+  @ApiOperation({ summary: 'Get portfolio summary (cash, exposure, equity)' })
+  async getSummary() {
+    return this.portfolioService.getPortfolioSummary();
+  }
 }

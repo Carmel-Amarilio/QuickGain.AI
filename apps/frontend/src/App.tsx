@@ -6,6 +6,7 @@ import Trades from './pages/Trades';
 import Signals from './pages/Signals';
 import Activity from './pages/Activity';
 import Settings from './pages/Settings';
+import { Portfolio } from './pages/Portfolio';
 
 function App() {
   return (
@@ -13,6 +14,7 @@ function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/portfolio" element={<Portfolio />} />
           <Route path="/positions" element={<Positions />} />
           <Route path="/trades" element={<Trades />} />
           <Route path="/signals" element={<Signals />} />

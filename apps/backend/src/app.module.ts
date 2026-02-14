@@ -11,6 +11,8 @@ import { ActivityModule } from './modules/activity/activity.module';
 import { AnalysisModule } from './modules/analysis/analysis.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { UniverseModule } from './modules/universe/universe.module';
+import { PositionsModule } from './modules/positions/positions.module';
+import { TradesModule } from './modules/trades/trades.module';
 
 @Module({
   imports: [
@@ -34,6 +36,8 @@ import { UniverseModule } from './modules/universe/universe.module';
     AnalysisModule,
     SettingsModule,
     UniverseModule,
+    PositionsModule,
+    TradesModule,
   ],
 })
 export class AppModule {}

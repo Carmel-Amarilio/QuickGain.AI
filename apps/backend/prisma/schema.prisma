@@ -181,13 +181,13 @@ model Order {
 
   orderType   String  // MARKET, LIMIT, STOP, STOP_LIMIT
   side        String  // BUY, SELL
-  quantity    Int
+  quantity    Float   // Supports fractional shares for paper trading
   limitPrice  Float?
   stopPrice   Float?
   timeInForce String  @default("DAY") // DAY, GTC, IOC, FOK
 
   status      String   @default("PENDING") // PENDING, SUBMITTED, PARTIALLY_FILLED, FILLED, CANCELLED, REJECTED, EXPIRED
-  filledQty   Int      @default(0)
+  filledQty   Float    @default(0) // Supports fractional shares
   avgFillPrice Float?
 
   tradingMode String   // SIMULATION, LIVE
@@ -210,7 +210,7 @@ model Fill {
   id       String   @id @default(cuid())
   orderId  String
   order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  quantity Int
+  quantity Float    // Supports fractional shares
   price    Float
 
   filledAt DateTime @default(now())
@@ -222,7 +222,7 @@ model Position {
   id             String   @id @default(cuid())
   symbolId       String
   symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
-  quantity       Int
+  quantity       Float    // Supports fractional shares (e.g., 0.05 NVDA)
   avgEntryPrice  Float
   currentPrice   Float
   marketValue    Float
@@ -245,7 +245,7 @@ model Trade {
   symbolId       String
   symbol         Symbol   @relation(fields: [symbolId], references: [id], onDelete: Cascade)
   side           String   // BUY, SELL
-  quantity       Int
+  quantity       Float    // Supports fractional shares
   entryPrice     Float
   exitPrice      Float
   entryTime      DateTime

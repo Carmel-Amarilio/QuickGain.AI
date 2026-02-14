@@ -117,9 +117,9 @@ export class RiskManagerService {
     const maxPositionSizePct = config.max_position_size_pct;
 
     if (positionSizePct > maxPositionSizePct) {
-      // Calculate adjusted quantity to stay within limit
+      // Calculate adjusted quantity to stay within limit (supports fractional shares)
       const maxPositionValue = (maxPositionSizePct / 100) * totalEquity;
-      const adjustedQuantity = Math.floor(maxPositionValue / request.price);
+      const adjustedQuantity = Math.floor((maxPositionValue / request.price) * 1000) / 1000; // 3 decimal places
 
       return {
         approved: false,
@@ -257,9 +257,9 @@ export class RiskManagerService {
 
     const totalEquity = portfolio?.equity ?? parseFloat(process.env.INITIAL_CAPITAL || '100000');
     const positionValue = totalEquity * kellyPct;
-    const quantity = Math.floor(positionValue / price);
+    const quantity = Math.floor((positionValue / price) * 1000) / 1000; // Fractional shares (3 decimals)
 
-    console.log(`📊 Kelly sizing for ${symbol}: winRate=${(winRate * 100).toFixed(0)}%, kelly=${(kellyPct * 100).toFixed(1)}%, qty=${quantity}`);
+    console.log(`📊 Kelly sizing for ${symbol}: winRate=${(winRate * 100).toFixed(0)}%, kelly=${(kellyPct * 100).toFixed(1)}%, qty=${quantity.toFixed(3)}`);
 
     return quantity;
   }
@@ -279,7 +279,7 @@ export class RiskManagerService {
     // Use 50% of max position size for conservative sizing
     const conservativePct = maxPositionSizePct * 0.5;
     const positionValue = (conservativePct / 100) * totalEquity;
-    const quantity = Math.floor(positionValue / price);
+    const quantity = Math.floor((positionValue / price) * 1000) / 1000; // Fractional shares (3 decimals)
 
     return quantity;
   }
