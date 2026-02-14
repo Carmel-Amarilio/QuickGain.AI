@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { z } from 'zod';
 import { ApiTrackerService } from './api-tracker.service.js';
+import { quoteCacheService } from './quote-cache.service.js';
 
 const FINNHUB_BASE_URL = 'https://finnhub.io/api/v1';
 const API_KEY = process.env.FINNHUB_API_KEY;
@@ -72,8 +73,19 @@ export class FinnhubService {
 
   /**
    * Get real-time quote for a symbol
+   * Checks cache first to avoid duplicate API calls (critical for free tier)
    */
-  async getQuote(symbol: string): Promise<Quote> {
+  async getQuote(symbol: string, skipCache = false): Promise<Quote> {
+    // Step 1: Check cache first (unless explicitly skipped)
+    if (!skipCache) {
+      const cached = await quoteCacheService.get(symbol);
+      if (cached) {
+        // Cache hit - no API call needed!
+        return cached;
+      }
+    }
+
+    // Step 2: Cache miss - fetch from API
     try {
       const data = await this.fetchApi<Quote>('/quote', { symbol });
       const quote = QuoteSchema.parse(data);
@@ -88,6 +100,9 @@ export class FinnhubService {
         responseSummary: `$${quote.c.toFixed(2)} (${quote.dp >= 0 ? '+' : ''}${quote.dp.toFixed(2)}%)`,
         decision: `Data collected for ${symbol}`,
       });
+
+      // Step 3: Write to cache for future reuse
+      await quoteCacheService.set(symbol, quote);
 
       return quote;
     } catch (error) {
