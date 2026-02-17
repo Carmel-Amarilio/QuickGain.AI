@@ -99,4 +99,58 @@ export class ActivityService {
       },
     ];
   }
+
+  async getDataFreshness() {
+    // Get latest completed scan session
+    const latestSession = await this.prisma.eventLog.findFirst({
+      where: {
+        category: 'MARKET_DATA',
+        metadata: {
+          path: ['type'],
+          equals: 'scan_session',
+        },
+      },
+      orderBy: { timestamp: 'desc' },
+    });
+
+    if (!latestSession || !latestSession.metadata) {
+      return {
+        hasSession: false,
+        isStale: true,
+        message: 'No scan session found. Waiting for first scan to complete.',
+      };
+    }
+
+    const metadata = latestSession.metadata as any;
+    const lastScanCompletedAt = metadata.completedAt ? new Date(metadata.completedAt) : null;
+    const lastQuotesUpdatedAt = metadata.lastQuotesUpdatedAt ? new Date(metadata.lastQuotesUpdatedAt) : null;
+    const status = metadata.status || 'unknown';
+    const dataFreshness = metadata.dataFreshness || 'stale';
+
+    // Calculate age
+    const now = new Date();
+    const ageMinutes = lastScanCompletedAt
+      ? (now.getTime() - lastScanCompletedAt.getTime()) / (1000 * 60)
+      : 999;
+
+    const isStale = ageMinutes > 20 || dataFreshness === 'stale' || status !== 'completed';
+
+    return {
+      hasSession: true,
+      isStale,
+      dataFreshness,
+      status,
+      lastScanCompletedAt: lastScanCompletedAt?.toISOString(),
+      lastQuotesUpdatedAt: lastQuotesUpdatedAt?.toISOString(),
+      ageMinutes: Math.floor(ageMinutes),
+      sessionId: metadata.sessionId,
+      symbolsScanned: metadata.symbolsScanned || 0,
+      tier1Count: metadata.tier1Count || 0,
+      tier2Count: metadata.tier2Count || 0,
+      llmCount: metadata.llmCount || 0,
+      message: isStale
+        ? `Data is ${Math.floor(ageMinutes)} minutes old (threshold: 20 min). Waiting for next scan cycle.`
+        : `Data is fresh (${Math.floor(ageMinutes)} minutes old)`,
+    };
+  }
 }

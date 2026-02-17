@@ -1,6 +1,6 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
-import { PrismaService } from '../../database/prisma.service';
+import { PrismaService } from '../../common/prisma/prisma.service';
 
 @ApiTags('trades')
 @Controller('trades')

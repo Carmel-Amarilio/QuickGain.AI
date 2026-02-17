@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PositionsController } from './positions.controller';
-import { PrismaModule } from '../../database/prisma.module';
+import { PrismaModule } from '../../common/prisma/prisma.module';
 
 @Module({
   imports: [PrismaModule],

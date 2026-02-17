@@ -9,8 +9,8 @@ const API_KEY = process.env.FINNHUB_API_KEY;
 // Response schemas
 const QuoteSchema = z.object({
   c: z.number(), // Current price
-  d: z.number(), // Change
-  dp: z.number(), // Percent change
+  d: z.number().nullable().transform(val => val ?? 0), // Change (null when market closed)
+  dp: z.number().nullable().transform(val => val ?? 0), // Percent change (null when market closed)
   h: z.number(), // High
   l: z.number(), // Low
   o: z.number(), // Open

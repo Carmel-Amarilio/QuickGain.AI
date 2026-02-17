@@ -3,6 +3,8 @@ import { rateLimiter } from './rate-limiter.service.js';
 import { universeBuilder, UniverseBuilderResult } from './universe-builder.service.js';
 import { FinnhubService, Quote } from './finnhub.service.js';
 import { TechnicalIndicatorsService } from './technical-indicators.service.js';
+import { quoteMicroIndicators } from './quote-micro-indicators.service.js';
+import { scanSessionService } from './scan-session.service.js';
 import { prismaClient as prisma } from '../lib/prisma.js';
 
 /**
@@ -96,6 +98,8 @@ export class MarketScannerService {
   // Configuration
   private readonly CYCLE_WINDOW_MINUTES = parseInt(process.env.SCAN_CYCLE_MINUTES || '15', 10);
   private readonly FINNHUB_RATE_LIMIT = 60; // requests per minute
+  private readonly SAFE_RATE_LIMIT = 55; // Safety margin: 55 req/min to avoid bursts
+  private readonly TIER2_ENABLED = process.env.TIER2_ENABLED !== 'false'; // Default true for backwards compat
   private readonly TIER2_SCORE_THRESHOLD = parseInt(process.env.TIER2_SCORE_THRESHOLD || '55', 10);
   private readonly TIER2_TOP_PCT = parseFloat(process.env.TIER2_TOP_PCT || '0.20'); // Top 20%
   private readonly LLM_COUNT = parseInt(process.env.TOP_N_TO_LLM || '30', 10);
@@ -121,10 +125,11 @@ export class MarketScannerService {
   }
 
   /**
-   * Main entry point: Multi-tier scan
+   * Main entry point: Time-sliced multi-tier scan
+   * Spreads requests across the cycle window to avoid rate limit bursts
    */
   async scanUniverse(): Promise<MultiTierScanSession> {
-    console.log('📡 Multi-Tier Scanner: Starting comprehensive scan...');
+    console.log('📡 Multi-Tier Scanner: Starting time-sliced scan...');
     const sessionId = `scan_${Date.now()}`;
     const startTime = new Date();
 
@@ -137,25 +142,24 @@ export class MarketScannerService {
       throw new Error('No universe available. Run UniverseBuilder first.');
     }
 
-    // Step 2: Calculate budget for this cycle window
-    const totalBudget = this.FINNHUB_RATE_LIMIT * this.CYCLE_WINDOW_MINUTES;
-    const requestsUsedSoFar = this.metricsWindow.requestTimestamps.length;
-    const remainingBudget = totalBudget - requestsUsedSoFar;
-
-    console.log(`💰 Budget: ${remainingBudget}/${totalBudget} requests available in ${this.CYCLE_WINDOW_MINUTES}-min window`);
-
-    // Step 3: Build priority queue (Pinned > Hot > Discovery)
+    // Step 2: Build priority queue (Pinned > Hot > Discovery)
     const priorityQueue = await this.buildPriorityQueue(universe);
     const discoveryCount = priorityQueue.length - universe.pinnedSymbols.length - universe.hotSymbols.length;
     console.log(`📊 Priority queue: ${priorityQueue.length} symbols total`);
     console.log(`   └─ ${universe.pinnedSymbols.length} pinned + ${universe.hotSymbols.length} hot + ${discoveryCount} discovery`);
 
-    // Step 4: TIER 1 - Wide scan with quote-only
-    // Allocate more budget to Tier1 to scan hundreds of symbols
-    const tier1Budget = Math.max(
-      300, // Minimum: Always scan at least 300 symbols
-      Math.floor(remainingBudget * 0.85) // Use 85% of budget for Tier 1
-    );
+    // Step 3: Calculate sustainable scan budget
+    // Use SAFE_RATE_LIMIT (55/min) to leave safety margin
+    const sustainablePerCycle = this.SAFE_RATE_LIMIT * this.CYCLE_WINDOW_MINUTES; // ~825 requests per 15-min cycle
+    const tier1Budget = Math.min(priorityQueue.length, sustainablePerCycle);
+
+    console.log(`💰 Sustainable budget: ${tier1Budget} requests across ${this.CYCLE_WINDOW_MINUTES}-min window`);
+    console.log(`   Rate: ${this.SAFE_RATE_LIMIT} req/min (strict pacing to avoid bursts)`);
+
+    // Step 4: Start scan session tracking
+    await scanSessionService.startSession(tier1Budget);
+
+    // Step 5: TIER 1 - Time-sliced scan with quote-only (strict 1 req/sec pacing)
     const tier1Results = await this.runTier1Scan(priorityQueue, tier1Budget);
 
     // Calculate score distribution
@@ -168,10 +172,15 @@ export class MarketScannerService {
     console.log(`   Score range: ${minScore.toFixed(0)}-${maxScore.toFixed(0)} (avg: ${avgScore.toFixed(1)})`);
 
     // Step 5: TIER 2 - Deep scan with candles for top candidates
-    const tier2Candidates = this.selectTier2Candidates(tier1Results);
-    const tier2Budget = Math.floor(remainingBudget * 0.10); // Use 10% for Tier 2 (limited by API tier)
-    const tier2Results = await this.runTier2Scan(tier2Candidates, tier2Budget);
-    console.log(`✅ Tier 2: Deep scanned ${tier2Results.length} symbols with candles`);
+    let tier2Results: Tier2Result[] = [];
+    if (this.TIER2_ENABLED) {
+      const tier2Candidates = this.selectTier2Candidates(tier1Results);
+      const tier2Budget = Math.floor(remainingBudget * 0.10); // Use 10% for Tier 2 (limited by API tier)
+      tier2Results = await this.runTier2Scan(tier2Candidates, tier2Budget);
+      console.log(`✅ Tier 2: Deep scanned ${tier2Results.length} symbols with candles`);
+    } else {
+      console.log(`⏭️  Tier 2: Disabled (quote-only mode, no candles API calls)`);
+    }
 
     // Step 6: TIER 3 - LLM analysis (handled by signal-analysis.worker)
     // Fallback: If Tier2 fails (e.g., API tier limitation), use Tier1 results
@@ -184,6 +193,7 @@ export class MarketScannerService {
     const durationMs = endTime.getTime() - startTime.getTime();
 
     // Step 7: Calculate metrics
+    const totalBudget = this.FINNHUB_RATE_LIMIT * this.CYCLE_WINDOW_MINUTES;
     const metrics = this.calculateMetrics(tier1Results, tier2Results, llmQualified, totalBudget);
 
     // Step 8: Get rate limit status
@@ -206,7 +216,10 @@ export class MarketScannerService {
     console.log(`   LLM: ${metrics.tier3LlmCount} symbols`);
     console.log(`   Budget used: ${metrics.requestsUsed}/${metrics.totalBudget} (${metrics.utilizationPct.toFixed(1)}%)`);
 
-    // Step 9: Persist session
+    // Step 9: Complete scan session
+    await scanSessionService.completeSession(true);
+
+    // Step 10: Persist session
     await this.persistScanSession(session);
 
     return session;
@@ -244,15 +257,19 @@ export class MarketScannerService {
   }
 
   /**
-   * TIER 1: Wide scan with quote-only (cheap, 1 request per symbol)
+   * TIER 1: Time-sliced scan with strict rate limiting (1 req/sec pacing)
+   * Scans symbols continuously across the cycle window without bursts
    */
   private async runTier1Scan(symbols: string[], budget: number): Promise<Tier1Result[]> {
     const maxToScan = Math.min(symbols.length, budget);
-    console.log(`🔍 Tier 1: Scanning up to ${maxToScan} symbols with quote-only...`);
+    console.log(`🔍 Tier 1: Time-sliced scan of ${maxToScan} symbols (strict 1 req/sec pacing)...`);
     console.log(`   Queue size: ${symbols.length}, Budget: ${budget}`);
 
     const results: Tier1Result[] = [];
-    const symbolsToScan = symbols.slice(0, budget); // Respect budget
+    const symbolsToScan = symbols.slice(0, budget);
+
+    let scannedCount = 0;
+    const totalSymbols = symbolsToScan.length;
 
     for (const symbolStr of symbolsToScan) {
       try {
@@ -263,16 +280,22 @@ export class MarketScannerService {
           where: { symbol: symbolStr },
         });
 
-        if (!symbol) continue;
+        if (!symbol) {
+          scannedCount++;
+          continue;
+        }
 
-        // Wait for rate limit token (automatically paces requests)
+        // STRICT PACING: Wait for token (enforces 1 req/sec, no bursts)
         await rateLimiter.waitForTokens('finnhub', 1);
         this.metricsWindow.requestTimestamps.push(new Date());
 
-        // Fetch quote (cheap, 1 request)
+        // Fetch quote (1 API request)
         const quote = await this.finnhubService.getQuote(symbolStr);
 
-        // Get cached bars if available (no API call)
+        // Store quote snapshot for micro-indicators (Redis only, no API call)
+        await quoteMicroIndicators.storeSnapshot(symbolStr, quote);
+
+        // Get cached bars if available (database only, no API call)
         const cachedBars = await prisma.marketBar.findMany({
           where: {
             symbolId: symbol.id,
@@ -304,10 +327,28 @@ export class MarketScannerService {
         results.push(result);
         this.metricsWindow.tier1Scans.push(result);
 
+        scannedCount++;
+
+        // Update session progress every 10 symbols
+        if (scannedCount % 10 === 0) {
+          await scanSessionService.updateProgress({
+            symbolsScanned: scannedCount,
+            tier1Count: results.length,
+          });
+          console.log(`   ⏳ Progress: ${scannedCount}/${totalSymbols} (${((scannedCount/totalSymbols)*100).toFixed(0)}%)`);
+        }
+
       } catch (error: any) {
         console.error(`  ❌ Tier 1 failed for ${symbolStr}:`, error.message);
+        scannedCount++;
       }
     }
+
+    // Final progress update
+    await scanSessionService.updateProgress({
+      symbolsScanned: scannedCount,
+      tier1Count: results.length,
+    });
 
     return results;
   }

@@ -20,6 +20,7 @@ const NEWS_REFRESH_MINUTES = parseInt(process.env.NEWS_REFRESH_MINUTES || '30', 
 const QUOTE_SCAN_BATCH_SIZE = parseInt(process.env.QUOTE_SCAN_BATCH_SIZE || '500', 10);
 const MIN_PRICE_USD = parseFloat(process.env.MIN_SYMBOL_PRICE || '3.0');
 const MIN_HOTNESS_SCORE = parseInt(process.env.MIN_HOTNESS_SCORE || '30', 10);
+const ENABLE_QUOTE_WIDE = process.env.UNIVERSE_ENABLE_QUOTE_WIDE !== 'false'; // Disable to avoid rate limit conflicts
 
 // Impact keywords for news scoring
 const HIGH_IMPACT_KEYWORDS = [
@@ -119,11 +120,16 @@ export class UniverseBuilderV2Service {
       newsHotCandidates = Array.from(this.newsCache.values());
     }
 
-    // STEP 3: Quote-wide discovery
-    console.log('📊 Running Quote-wide discovery...');
-    const quoteHotCandidates = await this.discoverFromQuotes();
-    quoteApiCalls = quoteHotCandidates.length;
-    console.log(`   Found ${quoteHotCandidates.length} quote-hot candidates`);
+    // STEP 3: Quote-wide discovery (optional - disabled to avoid rate limit conflicts)
+    let quoteHotCandidates: QuoteHotCandidate[] = [];
+    if (ENABLE_QUOTE_WIDE) {
+      console.log('📊 Running Quote-wide discovery...');
+      quoteHotCandidates = await this.discoverFromQuotes();
+      quoteApiCalls = quoteHotCandidates.length;
+      console.log(`   Found ${quoteHotCandidates.length} quote-hot candidates`);
+    } else {
+      console.log('⏭️  Quote-wide discovery disabled (Market Scanner handles this)');
+    }
 
     // STEP 4: Merge into HotStocks
     console.log('🔥 Merging News + Quote into HotStocks...');

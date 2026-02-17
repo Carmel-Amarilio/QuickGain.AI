@@ -3,6 +3,7 @@ import { Job } from 'bullmq';
 import { StageAScorerService, ScoredCandidate } from '../../services/stage-a-scorer.service.js';
 import { BedrockAIService, AIContext } from '../../services/bedrock-ai.service.js';
 import { AnalysisTrackerService } from '../../services/analysis-tracker.service.js';
+import { scanSessionService } from '../../services/scan-session.service.js';
 import { prismaClient as prisma } from '../../lib/prisma.js';
 const stageAScorerService = new StageAScorerService();
 const aiService = new BedrockAIService();
@@ -62,15 +63,46 @@ export async function signalAnalysisWorker(job: Job) {
       return {
         status: 'completed',
         stageA: stageAResult.stats,
-        stageB: { processed: 0, decisions: 0 },
+        stageB: { processed: 0, decisions: 0, skipped: true, reason: 'no_qualified_candidates' },
         signalsGenerated: 0,
       };
+    }
+
+    // ============================================================
+    // LLM GATING: Check if scan cycle completed successfully
+    // ============================================================
+    const latestSession = await scanSessionService.getLatestCompletedSession();
+    const minSymbolsForLLM = 50; // Minimum symbols scanned to proceed with LLM
+
+    if (!latestSession || latestSession.status !== 'completed') {
+      console.log('⏭️  [STAGE B] Skipping LLM: Scan cycle incomplete or in progress');
+      return {
+        status: 'completed',
+        stageA: stageAResult.stats,
+        stageB: { processed: 0, decisions: 0, skipped: true, reason: 'cycle_incomplete' },
+        signalsGenerated: 0,
+      };
+    }
+
+    if (latestSession.symbolsScanned < minSymbolsForLLM) {
+      console.log(`⏭️  [STAGE B] Skipping LLM: Insufficient symbols scanned (${latestSession.symbolsScanned}/${minSymbolsForLLM})`);
+      return {
+        status: 'completed',
+        stageA: stageAResult.stats,
+        stageB: { processed: 0, decisions: 0, skipped: true, reason: 'insufficient_data' },
+        signalsGenerated: 0,
+      };
+    }
+
+    if (latestSession.dataFreshness === 'stale') {
+      console.log('⚠️  [STAGE B] Data is stale, but proceeding with LLM analysis');
     }
 
     // ============================================================
     // STAGE B: AI Decision Making (Top N candidates only)
     // ============================================================
     console.log(`\n🤖 [STAGE B] AI Analysis (Top ${TOP_N_TO_LLM} candidates)...`);
+    console.log(`   Scan session: ${latestSession.sessionId} (${latestSession.dataFreshness})`);
     const stageBStartTime = Date.now();
 
     // Select top N candidates for AI analysis

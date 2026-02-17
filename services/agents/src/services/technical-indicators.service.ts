@@ -31,6 +31,21 @@ export interface TechnicalIndicators {
   };
   volumeSpike?: number;
   gapPct?: number;
+
+  // Quote-based micro-indicators (for free tier without candles)
+  microIndicators?: {
+    momentum_1m: number | null;
+    momentum_5m: number | null;
+    momentum_15m: number | null;
+    rolling_high_15m: number | null;
+    rolling_low_15m: number | null;
+    breakout_pct: number | null;
+    breakdown_pct: number | null;
+    intraday_range_pct: number | null;
+    data_quality: 'full' | 'partial' | 'insufficient';
+    snapshots_count: number;
+  };
+  data_source?: 'candles' | 'quotes_only';  // Indicates which data source was used
 }
 
 export class TechnicalIndicatorsService {

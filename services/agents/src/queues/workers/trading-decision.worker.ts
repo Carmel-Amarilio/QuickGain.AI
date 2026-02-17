@@ -8,7 +8,7 @@ const riskManager = new RiskManagerService();
 const executor = new SimulationExecutorService();
 const finnhub = new FinnhubService();
 
-const MIN_AI_CONFIDENCE = 0.6; // Minimum confidence to act on AI decision
+const MIN_AI_CONFIDENCE = 0.5; // Minimum confidence to act on AI decision (lowered for testing)
 
 export async function tradingDecisionWorker(job: Job) {
   console.log(`💡 [TradingDecision] Processing job ${job.id}`);

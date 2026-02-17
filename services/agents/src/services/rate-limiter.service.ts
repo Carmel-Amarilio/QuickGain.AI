@@ -41,11 +41,12 @@ export class RateLimiterService {
    */
   private initializeDefaultLimits() {
     // Finnhub: 60 requests/minute on free tier
+    // initialTokens: 1 to prevent startup burst - enforces strict 1 req/sec from first request
     this.createLimiter({
       apiName: 'finnhub',
       maxTokens: 60,
       refillRate: 1, // 60 per minute = 1 per second
-      initialTokens: 60,
+      initialTokens: 1,
     });
 
     // NewsAPI: 100 requests/day = ~0.0012/second

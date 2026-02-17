@@ -103,12 +103,16 @@ export class BedrockAIService {
       console.log(`🤖 AI Decision for ${context.symbol}: ${validated.action} (confidence: ${validated.confidence})`);
 
       // Track API call with token info
+      const scoreDisplay = context.technicalIndicators.data_source === 'quotes_only'
+        ? `Momentum: ${context.technicalIndicators.microIndicators?.momentum_15m?.toFixed(1) ?? 'N/A'}%`
+        : `RSI: ${context.technicalIndicators.rsi?.toFixed(0) ?? 'N/A'}`;
+
       await ApiTrackerService.logApiCall({
         apiName: 'AWS Bedrock',
         endpoint: '/invoke',
         method: 'POST',
         status: 'success',
-        requestSummary: `Analyze ${context.symbol} (Score: ${context.technicalIndicators.rsi?.toFixed(0) ?? 'N/A'})`,
+        requestSummary: `Analyze ${context.symbol} (${scoreDisplay})`,
         responseSummary: `${validated.action}, Confidence: ${(validated.confidence * 100).toFixed(0)}%, Tokens: ${totalTokens}`,
         decision: `${validated.action} - ${(validated.confidence * 100).toFixed(0)}% confidence`,
       });
@@ -138,20 +142,47 @@ export class BedrockAIService {
   private buildPrompt(context: AIContext): string {
     const { symbol, currentPrice, technicalIndicators, recentHeadlines, portfolioExposure, riskLimits } = context;
 
-    return `You are a conservative quantitative trading assistant analyzing ${symbol} stock.
+    // Check if we're in quote-only mode (no candles available)
+    const isQuoteOnlyMode = technicalIndicators.data_source === 'quotes_only';
+    const micro = technicalIndicators.microIndicators;
 
-**Current Market Data:**
-- Symbol: ${symbol}
-- Current Price: $${currentPrice.toFixed(2)}
+    let technicalSection = '';
 
-**Technical Indicators:**
+    if (isQuoteOnlyMode && micro) {
+      // Quote-only mode: Show micro-indicators instead of RSI/MACD
+      technicalSection = `**⚠️ QUOTE-ONLY MODE (No historical candles available)**
+
+**Micro-Indicators (from real-time quote snapshots):**
+- Momentum (1m): ${micro.momentum_1m !== null ? micro.momentum_1m.toFixed(2) + '%' : 'N/A'}
+- Momentum (5m): ${micro.momentum_5m !== null ? micro.momentum_5m.toFixed(2) + '%' : 'N/A'}
+- Momentum (15m): ${micro.momentum_15m !== null ? micro.momentum_15m.toFixed(2) + '%' : 'N/A'}
+- Rolling High (15m): ${micro.rolling_high_15m !== null ? '$' + micro.rolling_high_15m.toFixed(2) : 'N/A'}
+- Rolling Low (15m): ${micro.rolling_low_15m !== null ? '$' + micro.rolling_low_15m.toFixed(2) : 'N/A'}
+- Breakout %: ${micro.breakout_pct !== null ? micro.breakout_pct.toFixed(2) + '%' : 'N/A'} ${micro.breakout_pct && micro.breakout_pct > 0 ? '(Breaking above high ⬆️)' : micro.breakout_pct && micro.breakout_pct < -1 ? '(Below high ⬇️)' : ''}
+- Breakdown %: ${micro.breakdown_pct !== null ? micro.breakdown_pct.toFixed(2) + '%' : 'N/A'} ${micro.breakdown_pct && micro.breakdown_pct < 0 ? '(Breaking below low ⬇️)' : micro.breakdown_pct && micro.breakdown_pct > 1 ? '(Above low ⬆️)' : ''}
+- Intraday Range: ${micro.intraday_range_pct !== null ? micro.intraday_range_pct.toFixed(2) + '%' : 'N/A'}
+- Data Quality: ${micro.data_quality} (${micro.snapshots_count} snapshots)
+
+**Note:** We are operating in quote-only mode (free tier). Decide based on momentum, breakouts, news, and risk rules. No RSI/MACD available.`;
+    } else {
+      // Full candles mode: Show traditional indicators
+      technicalSection = `**Technical Indicators:**
 - RSI: ${technicalIndicators.rsi?.toFixed(2) ?? 'N/A'} ${technicalIndicators.rsi ? (technicalIndicators.rsi < 30 ? '(Oversold 📉)' : technicalIndicators.rsi > 70 ? '(Overbought 📈)' : '(Neutral)') : ''}
 - MACD: ${technicalIndicators.macd ? `MACD=${technicalIndicators.macd.macd.toFixed(2)}, Signal=${technicalIndicators.macd.signal.toFixed(2)}, Histogram=${technicalIndicators.macd.histogram.toFixed(2)}` : 'N/A'}
 - EMA: ${technicalIndicators.ema ? `EMA9=${technicalIndicators.ema.ema9.toFixed(2)}, EMA21=${technicalIndicators.ema.ema21.toFixed(2)} (${technicalIndicators.ema.crossover})` : 'N/A'}
 - VWAP Distance: ${technicalIndicators.vwapDistance?.toFixed(2) ?? 'N/A'}%
 - Bollinger Bandwidth: ${technicalIndicators.bollinger?.bandwidth.toFixed(2) ?? 'N/A'}%
 - Volume Spike: ${technicalIndicators.volumeSpike?.toFixed(2) ?? 'N/A'}x
-- Gap: ${technicalIndicators.gapPct?.toFixed(2) ?? 'N/A'}%
+- Gap: ${technicalIndicators.gapPct?.toFixed(2) ?? 'N/A'}%`;
+    }
+
+    return `You are a conservative quantitative trading assistant analyzing ${symbol} stock.
+
+**Current Market Data:**
+- Symbol: ${symbol}
+- Current Price: $${currentPrice.toFixed(2)}
+
+${technicalSection}
 
 **Recent News:**
 ${recentHeadlines && recentHeadlines.length > 0 ? recentHeadlines.map(h => `- ${h.title}`).join('\n') : '- No recent news'}

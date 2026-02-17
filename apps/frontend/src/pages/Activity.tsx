@@ -84,6 +84,22 @@ interface RateLimitStatus {
   utilizationPct: number;
 }
 
+interface DataFreshness {
+  hasSession: boolean;
+  isStale: boolean;
+  dataFreshness: 'fresh' | 'stale' | 'partial';
+  status: string;
+  lastScanCompletedAt?: string;
+  lastQuotesUpdatedAt?: string;
+  ageMinutes: number;
+  sessionId?: string;
+  symbolsScanned: number;
+  tier1Count: number;
+  tier2Count: number;
+  llmCount: number;
+  message: string;
+}
+
 // Helper function to format time in Israel timezone (HH:mm)
 function formatIsraelTime(isoString: string): string {
   const date = new Date(isoString);
@@ -194,6 +210,17 @@ export default function Activity() {
     retry: false,
   });
 
+  const { data: dataFreshness } = useQuery<DataFreshness>({
+    queryKey: ['data-freshness'],
+    queryFn: async () => {
+      const response = await fetch('http://localhost:8081/api/activity/data-freshness');
+      if (!response.ok) return null;
+      return response.json();
+    },
+    refetchInterval: 15000,
+    retry: false,
+  });
+
   const { data: rateLimits = [] } = useQuery<RateLimitStatus[]>({
     queryKey: ['rate-limits'],
     queryFn: async () => {
@@ -207,7 +234,37 @@ export default function Activity() {
 
   return (
     <div className="space-y-6">
-      <h2 className="text-2xl font-bold text-white">System Dashboard</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-white">System Dashboard</h2>
+
+        {/* Data Freshness Indicator */}
+        {dataFreshness && (
+          <div className="flex items-center gap-3">
+            {dataFreshness.isStale ? (
+              <div className="bg-red-900/30 border border-red-700 rounded-lg px-4 py-2 flex items-center gap-2">
+                <span className="text-xl">⚠️</span>
+                <div className="text-left">
+                  <div className="text-red-400 font-semibold text-sm">STALE DATA</div>
+                  <div className="text-red-300 text-xs">{dataFreshness.ageMinutes} minutes old</div>
+                </div>
+              </div>
+            ) : (
+              <div className="bg-emerald-900/30 border border-emerald-700 rounded-lg px-4 py-2 flex items-center gap-2">
+                <span className="text-xl">✅</span>
+                <div className="text-left">
+                  <div className="text-emerald-400 font-semibold text-sm">FRESH DATA</div>
+                  <div className="text-emerald-300 text-xs">{dataFreshness.ageMinutes} minutes old</div>
+                </div>
+              </div>
+            )}
+            {dataFreshness.lastScanCompletedAt && (
+              <div className="text-sm text-slate-400">
+                Last scan: {formatIsraelTime(dataFreshness.lastScanCompletedAt)}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* 1) Scanner Budget Overview */}
       {scannerMetrics && (

@@ -6,6 +6,7 @@ import {
 } from './technical-indicators.service.js';
 import { EventTriggerService } from './event-trigger.service.js';
 import { FinnhubService, Quote } from './finnhub.service.js';
+import { quoteMicroIndicators } from './quote-micro-indicators.service.js';
 import { rateLimiter } from './rate-limiter.service.js';
 import { prismaClient as prisma } from '../lib/prisma.js';
 
@@ -238,49 +239,96 @@ export class StageAScorerService {
   /**
    * Score a symbol using quote-only data (fallback for symbols without bars)
    * This ensures ALL symbols get scored, even without historical data
+   * NEW: Uses micro-indicators instead of defaulting to RSI=50
+   * OPTIMIZATION: Uses stored snapshots from Market Scanner instead of fetching new quotes
    */
   private async scoreFromQuote(
     symbolId: string,
     symbol: string
   ): Promise<ScoredCandidate | null> {
     try {
-      // Wait for rate limit token
-      await rateLimiter.waitForTokens('finnhub', 1);
+      // Get the latest stored snapshot (from Market Scanner)
+      const latestSnapshot = await quoteMicroIndicators.getLatestSnapshot(symbol);
 
-      // Fetch current quote
-      const quote = await this.finnhubService.getQuote(symbol);
+      if (!latestSnapshot) {
+        // No data available - Market Scanner hasn't processed this symbol yet
+        // Skip scoring for now (will be scored in next cycle)
+        return null;
+      }
 
-      // Basic scoring from quote data only (no technical indicators)
-      // Score components:
-      // 1. Price momentum (0-40 pts): Based on percent change
-      // 2. Intraday range (0-30 pts): Volatility indicator
-      // 3. Gap analysis (0-30 pts): Open vs previous close
+      // Reconstruct Quote object from snapshot
+      const quote = {
+        c: latestSnapshot.price,
+        d: latestSnapshot.change,
+        dp: latestSnapshot.changePct,
+        h: latestSnapshot.high,
+        l: latestSnapshot.low,
+        o: latestSnapshot.open,
+        pc: latestSnapshot.previousClose,
+        t: Math.floor(latestSnapshot.timestamp / 1000), // Convert to seconds
+      };
 
+      // Calculate micro-indicators from stored snapshots (no API call needed!)
+      const microIndicators = await quoteMicroIndicators.calculateMicroIndicators(symbol, quote);
+
+      // Enhanced scoring using micro-indicators when available
       let score = 0;
 
-      // 1. Price momentum (abs value - we care about movement, not direction)
-      const absChange = Math.abs(quote.dp);
-      const momentumScore = Math.min(40, absChange * 8); // 5% = 40pts
-      score += momentumScore;
+      // 1. Momentum scoring (0-40 pts)
+      // Use micro-indicators if available, otherwise fallback to current change
+      if (microIndicators.momentum_15m !== null && microIndicators.data_quality !== 'insufficient') {
+        // Use 15m momentum as primary signal
+        const absMomentum = Math.abs(microIndicators.momentum_15m);
+        score += Math.min(40, absMomentum * 8); // 5% momentum = 40pts
+      } else {
+        // Fallback: Current day momentum
+        const absChange = Math.abs(quote.dp);
+        score += Math.min(40, absChange * 8);
+      }
 
-      // 2. Intraday range (volatility)
-      const rangePct = ((quote.h - quote.l) / quote.pc) * 100;
-      const rangeScore = Math.min(30, rangePct * 6); // 5% range = 30pts
-      score += rangeScore;
+      // 2. Breakout/breakdown scoring (0-25 pts)
+      if (microIndicators.breakout_pct !== null && microIndicators.rolling_high_15m !== null) {
+        // Positive breakout or negative breakdown = signal
+        const absBreakout = Math.max(
+          Math.abs(microIndicators.breakout_pct || 0),
+          Math.abs(microIndicators.breakdown_pct || 0)
+        );
+        score += Math.min(25, absBreakout * 25); // 1% breakout = 25pts
+      }
 
-      // 3. Gap analysis
+      // 3. Intraday volatility (0-20 pts)
+      if (microIndicators.intraday_range_pct !== null) {
+        score += Math.min(20, microIndicators.intraday_range_pct * 4); // 5% range = 20pts
+      } else {
+        // Fallback: Current range
+        const rangePct = ((quote.h - quote.l) / quote.pc) * 100;
+        score += Math.min(20, rangePct * 4);
+      }
+
+      // 4. Gap analysis (0-15 pts)
       const gapPct = Math.abs((quote.o - quote.pc) / quote.pc) * 100;
-      const gapScore = Math.min(30, gapPct * 15); // 2% gap = 30pts
-      score += gapScore;
+      score += Math.min(15, gapPct * 7.5); // 2% gap = 15pts
 
-      // Create minimal indicators object (no technical analysis available)
+      // Create indicators object with micro-indicators (NO default RSI=50!)
       const indicators: TechnicalIndicators = {
-        rsi: 50, // Neutral default
+        rsi: undefined, // Don't default to 50 - we don't have candles!
         macd: undefined,
         ema: undefined,
-        bollingerBands: undefined,
+        bollinger: undefined,
         vwapDistance: 0,
-        atr: undefined,
+        microIndicators: {
+          momentum_1m: microIndicators.momentum_1m,
+          momentum_5m: microIndicators.momentum_5m,
+          momentum_15m: microIndicators.momentum_15m,
+          rolling_high_15m: microIndicators.rolling_high_15m,
+          rolling_low_15m: microIndicators.rolling_low_15m,
+          breakout_pct: microIndicators.breakout_pct,
+          breakdown_pct: microIndicators.breakdown_pct,
+          intraday_range_pct: microIndicators.intraday_range_pct,
+          data_quality: microIndicators.data_quality,
+          snapshots_count: microIndicators.snapshots_count,
+        },
+        data_source: 'quotes_only', // Flag to indicate we're using quotes, not candles
       };
 
       // Create minimal OHLCV bar from quote
@@ -318,22 +366,32 @@ export class StageAScorerService {
 
     const timestamp = new Date();
 
-    // Batch insert all Stage A scores
-    await prisma.stageAScore.createMany({
-      data: candidates.map(c => ({
-        symbolId: c.symbolId,
-        timestamp,
-        technicalScore: c.technicalScore,
-        eventScore: c.eventScore > 0 ? c.eventScore : null,
-        compositeScore: c.compositeScore,
-        indicators: c.indicators as any,
-        triggers: c.triggers ? (c.triggers as any) : null,
-        passedToStageB: c.compositeScore >= MIN_QUANT_SCORE_FOR_LLM,
-      })),
-      skipDuplicates: true,
-    });
+    // Insert individually to handle errors gracefully
+    let stored = 0;
+    let skipped = 0;
 
-    console.log(`💾 [Stage A] Stored ${candidates.length} score records`);
+    for (const c of candidates) {
+      try {
+        await prisma.stageAScore.create({
+          data: {
+            symbolId: c.symbolId,
+            timestamp,
+            technicalScore: c.technicalScore,
+            eventScore: c.eventScore > 0 ? c.eventScore : null,
+            compositeScore: c.compositeScore,
+            indicators: c.indicators as any,
+            triggers: c.triggers ? (c.triggers as any) : null,
+            passedToStageB: c.compositeScore >= MIN_QUANT_SCORE_FOR_LLM,
+          },
+        });
+        stored++;
+      } catch (error) {
+        // Skip duplicates or invalid records silently
+        skipped++;
+      }
+    }
+
+    console.log(`💾 [Stage A] Stored ${stored}/${candidates.length} score records (${skipped} skipped)`);
   }
 
   /**
